@@ -11,7 +11,7 @@ bash <本目录>/scripts/research_ctl.sh verify done <目录>     # 退出 0 才
 bash <本目录>/scripts/research_ctl.sh status <目录>
 ```
 
-`status` 的主张清单按 `confirmed`、`refuted`、`unverifiable`、`open` 排列。写报告时正文只用 `confirmed` 的行；`unvetted`（supporting / tangential，没有核验）的行只能作为「未核验旁证」引用，见下表。行尾带 `[quote unchecked]` 的，是引句没能对着原页面验过，局限一节要说。
+`status` 的主张清单按 `confirmed`、`refuted`、`unverifiable`、`unvetted`、`open` 排列。写报告时正文只用 `confirmed` 的行；`unvetted`（supporting / tangential，以及排在核验清单之外的 central，都没有核验）的行只能作为「未核验旁证」引用，见下表。行尾带 `[quote unchecked]` 的，是引句没能对着原页面验过，局限一节要说。
 
 写之前先回到问题原话（`question.txt`）：报告要回答的是那句话，不是研究过程中发现的更有意思的别的问题。研究发现原问题本身有偏差时，在报告里说出来，但仍然要回答它。
 

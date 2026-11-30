@@ -60,8 +60,6 @@ sub rekey { # dir -> records the seal of the ledger as it is now
     print $h digest($d), "\n"; close $h;
 }
 
-norm_url() if $sub eq 'norm_url';
-
 if ($sub eq 'seal') { # -> ok | tamper | none
     my $d = shift; my $k = key_of($d);
     if ($k eq '') { print "none\n" } elsif ($k eq digest($d)) { print "ok\n" } else { print "tamper\n" }

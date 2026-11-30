@@ -293,7 +293,7 @@ status|resume)
     echo "question: $(cat "$q_file" 2>/dev/null)"
     led_run stats "$dir"
     if [[ "$sub" == status ]]; then
-        echo "--- claims (verdict  claim  source  importance  quote) ---"
+        echo "--- claims (verdict  claim id  source  importance  claim) ---"
         led_run claim_list "$dir" | awk -F'\t' '{ printf "%-10s %s  %s  %s  \"%s\"%s\n", $1, $3, $2, $4, $5, ($7 == "ok" ? "" : "  [quote unchecked]") }'
     else
         pnote="$(led_run pool_note "$dir")"
