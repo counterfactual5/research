@@ -388,6 +388,13 @@ sub num_key { # a number with its unit -> the spelling both the report and the l
     my $t = shift; $t =~ s/\s+//g; $t = lc $t;
     $t =~ s/\xE2\x80[\x93\x94]|~/-/g; $t =~ s/\xC3\x97/x/g; $t =~ s/\xE5\x80\x8D/x/g; $t =~ s/\xEF\xBC\x85/%/g; $t
 }
+sub num_keys { # texts -> { num_key of every number with a unit in them => 1 }: the ledger's numbers as a set, each one
+    # taken whole, with the recognizer the report's own numbers come from. (They were joined into one string that was
+    # then searched for the report's number as a substring: 5ms was "spelled" in 15ms, 3 天 in 13 天, 0.5% in 10.5%.)
+    my %k;
+    for my $t (@_) { while ($t =~ /($NUMTOK)/g) { my $tok = $1; $k{num_key($tok)} = 1 } }
+    \%k
+}
 if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | note<TAB>text | cited<TAB>n; exit 1 on a problem
     # Structure only: which claim ids the report names and where, and whether each number with a unit is spelled in
     # a confirmed claim or its quote. What the report says about them is for the reader, not for this check.
@@ -395,8 +402,8 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
     my @lines = <$h>; close $h;
     my %t = map { $_->[0] => verdict_of($_) } @$C;
     my %row = map { $_->[0] => $_ } @$C;
-    my $g_conf = num_key(join ' ', map { $row{$_}[3] . ' ' . $row{$_}[4] } grep { $t{$_} eq 'confirmed' } keys %t);
-    my $g_all = num_key(join ' ', map { $row{$_}[3] . ' ' . $row{$_}[4] } grep { $t{$_} eq 'confirmed' || $t{$_} eq 'unvetted' } keys %t);
+    my $g_conf = num_keys(map { $row{$_}[3], $row{$_}[4] } grep { $t{$_} eq 'confirmed' } keys %t);
+    my $g_all = num_keys(map { $row{$_}[3], $row{$_}[4] } grep { $t{$_} eq 'confirmed' || $t{$_} eq 'unvetted' } keys %t);
     my ($zone, @problem, %cited) = ('body');
     my $n = 0;
     for my $l (@lines) {
@@ -423,12 +430,12 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
             elsif ($t{$id} eq 'unverifiable' && $zone eq 'body') { push @problem, [$n, "claim $id is unverifiable (no verifier could check it): it belongs in the limitations, not among the findings"] }
         }
         next if $zone eq 'appendix' || $zone eq 'sources' || $l =~ /\xE6\x8E\xA8\xE6\x96\xAD|inferred/i; # appendix, source titles and lines marked as inference are exempt
-        my $bound = %line_ids ? num_key(join ' ', map { $row{$_}[3] . ' ' . $row{$_}[4] } keys %line_ids) : undef;
+        my $bound = %line_ids ? num_keys(map { $row{$_}[3], $row{$_}[4] } keys %line_ids) : undef;
         while ($l =~ /($NUMTOK)/g) {
             my $tok = $1; my $k = num_key($tok);
-            if (index($marked ? $g_all : $g_conf, $k) < 0) {
+            if (!($marked ? $g_all : $g_conf)->{$k}) {
                 push @problem, [$n, "\"$tok\" is not spelled in any confirmed claim or quote: use the ledger's own number, or mark the line as an inference (推断)"];
-            } elsif (defined $bound && index($bound, $k) < 0) {
+            } elsif ($bound && !$bound->{$k}) {
                 push @problem, [$n, "\"$tok\" is not in the claim or quote of " . join(', ', sort keys %line_ids) . ", the claim(s) this line cites: put the number on the line of the claim that has it, or mark the line as an inference (推断)"];
             }
         }
