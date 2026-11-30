@@ -77,7 +77,10 @@ base="$dir/docs/.local/research"
 led_run() { perl "$led" "$@"; } # the ledger script; its die() lines end on stderr with exit 255
 q_file="$base/question.txt"
 lock_take() { # one writer at a time: the ledger files are rewritten whole, so two writes at once would lose a row.
-    # mkdir is atomic; a writer holds the lock for milliseconds, so one that is still there after 10 s is a crashed run
+    # mkdir is atomic; a writer holds the lock for milliseconds, so one that is still there after 10 s is a crashed run.
+    # The ledger directory is there: every caller has passed seal_check. Were it missing, mkdir below would fail forever
+    # and this would wait forever, so that case is refused here too, never waited for
+    [[ -d "$base" ]] || { echo "error: no research ledger in $base (research_ctl.sh init <dir> \"<question>\" starts one)" >&2; exit 12; }
     local i=0
     until mkdir "$base/.lock" 2>/dev/null; do
         i=$((i + 1))
@@ -134,6 +137,13 @@ seal_check() { # before any read of the ledger: stops (exit 12) when there is no
     [[ "$s" == ok ]] || ledger_broken "$s"
 }
 
+# ---- every subcommand but init reads the run, so each one checks the seal first: with no run here, or on a ledger
+# edited by hand, it stops with exit 12 (ledger_broken says why, once). Before a write this comes before the lock:
+# lock_take waits for the ledger directory, and in one that is not there it would wait forever; and a write into a
+# hand-edited ledger then stops the way a read does, not as an ordinary refusal (exit 1), which is how the ledger's
+# own check would report it
+[[ "$sub" == init ]] || seal_check
+
 # ---- one case for every subcommand: the ledger decides, this prints what it decided
 case "$sub" in
 init)
@@ -177,7 +187,6 @@ source)
 claim)
     # the quote is checked against the page itself: the page is fetched once per source and kept in cache/ (the
     # claim row keeps its checksum). A fetch that fails for any reason but "the page is gone" leaves the quote unchecked
-    seal_check
     quality="$(awk -F'\t' -v s="$1" '$1 == s { print $2 }' "$base/fetch.tsv" 2>/dev/null)"
     page_status=""; page_file=""
     if [[ "${RESEARCH_NO_FETCH:-}" != 1 ]]; then
@@ -203,7 +212,6 @@ verify)
         need_led vote "$dir" "$1" "$2" "$3" "$4" "$5" "$6" "${7:-}"; echo "$OUT"; exit 0
     fi
     if [[ "$sub2" == task ]]; then # the verifier's task, filled from the ledger: the driver pastes it, never retypes it
-        seal_check
         [[ "$1" =~ ^c[0-9]+$ && "$2" =~ ^[1-3]$ ]] || die_usage
         tpl="$here/../references/verify-task.tpl"
         [[ -f "$tpl" ]] || { echo "error: $tpl not found" >&2; exit 2; }
@@ -218,7 +226,6 @@ verify)
         exit 0
     fi
     if [[ "$sub2" == open ]]; then # the central claims to verify, best first: votes 1 and 2 first, 3rd only on a split
-        seal_check
         led_run verify_open "$dir"
         pnote="$(led_run pool_note "$dir")"
         [[ -n "$pnote" ]] && printf '%s\n' "$pnote" | sed 's/^/NOTE: /'
@@ -227,7 +234,6 @@ verify)
     fi
     # verify done: the gate. Exit 3 while a claim on the list still has no verdict (the lines name them);
     # a broken run (none here, or a ledger edited by hand) stops before the gate is read: exit 12
-    seal_check
     open="$(led_run verify_gate "$dir")"; rc=$?
     if [[ $rc -eq 3 ]]; then
         echo "VERIFY GATE: $(printf '%s\n' "$open" | grep -c .) claim(s) on the verify list lack a verdict (claim id, votes cast, votes needed):"
@@ -247,7 +253,6 @@ verify)
 report)
     # the report check: the gate first (a report is written only once every claim has a verdict), then what the report
     # names against the ledger: ids, where each verdict may appear, numbers with a unit
-    seal_check
     [[ -f "$1" ]] || { echo "error: report file '$1' not found" >&2; exit 2; }
     open="$(led_run verify_gate "$dir")"; rc=$?
     if [[ $rc -eq 3 ]]; then
@@ -269,7 +274,6 @@ report)
     echo "REPORT OK: cites $(printf '%s\n' "$out" | awk -F'\t' '$1 == "cited" { print $2 }') confirmed claim(s); every claim id and every number with a unit is the ledger's"
     exit 0 ;;
 export)
-    seal_check
     out="$(led_run export "$dir")"; rc=$?
     if [[ $rc -eq 3 ]]; then
         echo "VERIFY GATE: $(printf '%s' "$out" | cut -f2) claim(s) on the verify list lack a verdict: nothing is exported until research_ctl.sh verify done passes" >&2
@@ -279,14 +283,12 @@ export)
     [[ -z "$out" ]] || printf '%s\n' "$out"
     exit 0 ;;
 archive)
-    seal_check
     dest="$dir/docs/.local/backup/research-$(date -u +%Y%m%dT%H%M%SZ)"
     mkdir -p "$dir/docs/.local/backup" && mv "$base" "$dest" || { echo "error: cannot move $base to $dest" >&2; exit 2; }
     echo "ARCHIVED: $dest"
     say_next "bash $(sq "$here/research_ctl.sh") init $(sq "$dir") '<question>' [light] — the directory is free for a new question"
     exit 0 ;;
 status|resume)
-    seal_check
     echo "question: $(cat "$q_file" 2>/dev/null)"
     led_run stats "$dir"
     if [[ "$sub" == status ]]; then
