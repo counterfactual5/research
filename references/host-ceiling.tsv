@@ -1,0 +1,11 @@
+# 来源主机封顶：host<TAB>最高质量。命中的主机（含其子域）在 source fetch 时被压到该档，不管 scout 报了什么。
+# forum = 社区/问答，blog = 个人或平台博客。改这张表即可增删，不用改脚本。
+reddit.com	forum
+news.ycombinator.com	forum
+stackoverflow.com	forum
+zhihu.com	forum
+quora.com	forum
+baike.baidu.com	forum
+medium.com	blog
+substack.com	blog
+dev.to	blog

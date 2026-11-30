@@ -1,0 +1,122 @@
+本文件只讲 research 的账本：有哪些文件、每个字段是什么、脚本在什么情况下拒绝；怎么读写账本见 [SKILL.md](../SKILL.md)。
+
+目录：[位置与文件](#位置与文件) · [字段](#字段) · [拒绝与放行](#拒绝与放行) · [封条与篡改](#封条与篡改) · [给别的 skill 用](#给别的-skill-用)
+
+## 位置与文件
+
+账本在 `<目录>/docs/.local/research/`，一个研究运行一套：
+
+| 文件 | 一行是什么 | 谁写 |
+|---|---|---|
+| `question.txt` | 问题原话 | `init` |
+| `angles.tsv` | 一个搜索角度 | `angle add` |
+| `sources.tsv` | 一个来源 | `source add` |
+| `fetch.tsv` | 一次抓取结果 | `source fetch` |
+| `claims.tsv` | 一条主张 | `claim add` |
+| `votes.tsv` | 一票 | `verify vote` |
+| `profile.tsv` | 运行档（空 = standard；`light` 一行） | `init` |
+| `cache/` | `claim add` 时取回的来源页面和状态码 | `claim add` |
+| `.key` | 封条 | 每次写入后自动更新 |
+| `plan.md` | 取舍与假设 | 驱动者手写，不在封条范围内 |
+
+除 `question.txt`、`.key`、`plan.md` 之外都是制表符分隔的 TSV，没有表头。不要用编辑器打开再保存：有些编辑器会把制表符换成空格或改掉行尾，封条就会失效。
+
+## 字段
+
+**`angles.tsv`**：`编号` `标签` `搜索词` `理由`
+
+**`sources.tsv`**：`编号` `URL` `去重键` `标题` `角度` `相关度` `状态`
+
+- 编号形如 `s01`，只增不减。被预算挤掉的来源保留原行，编号不会分给别的来源
+- 去重键由脚本算，驱动者不填
+- 状态：`active`（要抓）或 `dropped`（被更相关的结果挤掉，不抓）
+
+**`fetch.tsv`**：`来源编号` `质量` `发布日期`
+
+**`claims.tsv`**：`编号` `来源编号` `重要性` `主张` `引句` `引句核对` `页面校验和`
+
+- 引句核对：`ok`（`claim add` 时脚本对着原页面验过，校验和是那一版页面的）或 `unchecked`（页面取不到或文字太少，没验成）。旧账本只有前五列，读作 `unchecked`
+- 页面缓存在 `cache/<来源编号>.page`，状态码在 `cache/<来源编号>.status`；缓存不在封条范围内，行里的校验和才是凭据
+
+**`votes.tsv`**：`主张编号` `票号` `结论` `把握` `证据` `反方来源` `投票人`
+
+- 投票人：只有驱动者本人投的票（入账时设了 `RESEARCH_VOTER=self`）才有第七列 `self`；普通票和旧账本都只有前六列，读作独立核验者。`stats` 的 `self_votes` 数它
+
+值的取值范围：
+
+| 字段 | 可选值 |
+|---|---|
+| 相关度 | `high` `medium` `low` |
+| 质量 | `primary` `secondary` `blog` `forum` `unreliable` `failed` |
+| 重要性 | `central` `supporting` `tangential` |
+| 结论 | `refuted` `upheld` `unverifiable`（只有 `central` 主张有结论；其余为 `unvetted`，不派票） |
+| 把握 | `high` `medium` `low` |
+
+值里的制表符和换行会被换成空格，所以一条值再长也只占一行。
+
+## 拒绝与放行
+
+写入被拒绝时退出 1，并打印 `REFUSED:` 加原因。**拒绝不是失败**，账本没有被改动，照提示做下一步即可。
+
+| 情况 | 输出 | 退出码 | 下一步 |
+|---|---|---|---|
+| 来源与已有的重复 | `NOTE: dupe sNN` | 0 | 不用处理 |
+| 名额已满，新结果不更相关 | `NOTE: budget -` | 0 | 不用处理 |
+| 名额已满，新结果更相关 | `NOTE: budget sNN` | 0 | `sNN` 不抓，抓新这条 |
+| 同一目录已有运行 | `REFUSED: a research run already exists` | 1 | 照 `NEXT:` 跑 `resume` |
+| 超过 6 个角度 | `REFUSED: at most 6 angles` | 1 | 直接进搜索 |
+| 来源没抓取就加主张 | `REFUSED: source sNN was not fetched` | 1 | 先 `source fetch` |
+| 来源质量为 `failed` / `unreliable` | `REFUSED: a source of quality … yields no claims` | 1 | 这条来源不出主张 |
+| 抓取已被挤掉的来源 | `REFUSED: source sNN was dropped` | 1 | 不抓它 |
+| 票号已用过 | `REFUSED: vote N on cNN is already recorded` | 1 | 用另一个票号 |
+| 主张回显对不上 / 太短 | `REFUSED: the echo does not match claim cNN` | 1 | 这票属于别的主张，改记到它的主张名下 |
+| 来源不是完整的 http(s) 地址 | `REFUSED: the URL must be a full http(s) address` | 1 | 搜索结果没有 URL 就不入账 |
+| 引文不在来源页面上 | `REFUSED: the quote is not on the page of source sNN` | 1 | 重新抓页面，照原文引，不要转述 |
+| 来源页面答 404 / 410 | `REFUSED: … the page is gone` | 1 | `source fetch <目录> <编号> failed`，这个来源不出主张 |
+| 证据为空 | 退出 2（用法错误） | 2 | 补上具体理由 |
+| 参数个数或取值不对 | 用法说明 | 2 | 对照用法改 |
+
+去重的规则：主机名、路径、查询串都不分大小写，去掉 `www.`、端口号、末尾斜杠，去掉 `utm_*`、`gclid`、`fbclid`、`msclkid` 这些追踪参数，忽略 `#` 之后的部分。这比多数服务器实际需要的更严格，是有意的：同一个页面以两种写法被抓两遍，会变成两个来源、两套主张。
+
+`status` 的 `quant_central` 数主张文本含「数字+单位」的 `central` 主张（与 `report check` 同一套数字识别）；它为 0 且已有 `confirmed` 时 `pool_note` 给一句 NOTE，提示补搜检查点（只数结构，不判断意图）。
+
+页面校验用 `curl` 取页面。`RESEARCH_NO_FETCH=1` 跳过校验（所有引句记为 `unchecked`，无网络环境用）；`RESEARCH_FETCH_CMD=<命令>` 换掉 curl（以 `<命令> <url> <输出文件>` 调用，标准输出打印 HTTP 状态码，测试用）。页面答 403 或 406（有的站拒绝浏览器式 UA 或没有 `Accept`）时，只读地换一套头（`curl/8.4.0` UA + `Accept: text/html`）重试一次，超时不变、不重试第三次；换 `RESEARCH_FETCH_CMD` 时重试以第三个参数 `alt` 调用。
+
+预算：最多抓 15 个有效来源（`failed` / `unreliable` 不占名额，方便补搜），最多核验 25 条 `central` 主张。核验哪 25 条由脚本排序决定，先按重要性再按来源质量，驱动者不能指定。
+
+## 封条与篡改
+
+`.key` 里存着全部账本行算出的摘要。每次写入后脚本重算一遍；每次读取前先核对。对不上就是账本被手改过：
+
+```
+LEDGER TAMPER: a ledger under … was edited by hand; …
+HUMAN STOP: the research ledger of … was edited by hand; …
+```
+
+退出码 12。此时不要修账本，也不要删掉 `.key`：那只是把问题藏起来。照 `HUMAN STOP` 转告用户，在另一个目录开新的运行。
+
+封条能挡住的是无意的改动：编辑器自动保存、一条写错地方的 `sed`、子代理越权写文件。它挡不住有意的伪造：驱动者和脚本是同一个系统用户，拿得到 `.key` 也能重算摘要。那属于其他规则管的事。
+
+## 给别的 skill 用
+
+下游消费者读已核验的主张，读账本，不解析报告的 Markdown。
+
+**轻档**：`research_ctl.sh init <目录> "<问题>" light`。规则一样，只是预算小：最多 3 个角度、6 个来源、6 条被核验的 `central` 主张；两票一致即定、分歧才第 3 票不变。档位写进封条（`profile.tsv`），手改会退出 12；`status` 的 `profile` 行显示它。适合做别的工作的前置：下游只要几条硬依据，不要一篇完整调研。问题不是用户原话时（例如 ship 里由规划推出来的外部事实），在问题前写明「转述：」，报告不做原话对照。
+
+**导出**：`research_ctl.sh export <目录>`，`verify done` 通过之前退出 3（`VERIFY GATE`），通过后每条 `confirmed` 主张一行，制表符分隔：
+
+| 列 | 内容 |
+|---|---|
+| 1 | 主张编号 `cNN` |
+| 2 | 来源编号 |
+| 3 | 来源 URL |
+| 4 | 来源质量 |
+| 5 | 引句核对：`ok` 或 `unchecked` |
+| 6 | 独立性：`independent`（票全由独立核验者投）、`self`（全是驱动者自投，`RESEARCH_VOTER=self`）或 `mixed` |
+| 7 | 主张 |
+| 8 | 引句 |
+
+**换问题**：一个目录同时只有一个运行。上一个运行用完（下游已读过导出）后，`research_ctl.sh archive <目录>` 把它整个移到 `docs/.local/backup/research-<时间>/`（账本完好才移，手改过的退出 12、不移），目录就能 `init` 新问题。
+
+下游规则：`self` 与 `mixed` 的主张只能当排序线索，不能当作「已独立核验」的依据；引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断。
+

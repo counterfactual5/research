@@ -1,0 +1,447 @@
+#!/usr/bin/perl
+# _research_ledger.pl — the ledger of a research run and every rule decided from it. One subcommand per question
+# the driver or a gate asks; TSV or a verdict on stdout. research_ctl.sh owns argument checks and messages.
+#   norm_url                    stdin: URLs, one per line -> each one's dedup key
+#   (the other subcommands are appended below, one block each)
+use strict; use warnings;
+use Digest::MD5;
+use Cwd ();
+use Encode ();
+
+my $VOTES = 3; my $KILL = 2; my $AGREE = 2; my $MAX_FETCH = 15; my $MAX_CLAIMS = 25;
+my %REL = (high => 0, medium => 1, low => 2);
+my %QUAL = (primary => 0, secondary => 1, blog => 2, forum => 3, unreliable => 4, failed => 4);
+my %IMP = (central => 0, supporting => 1, tangential => 2);
+
+my $sub = shift or die "usage: _research_ledger.pl <subcommand> …\n";
+
+sub norm_url { # stdin: one URL per line -> each one's dedup key
+    chomp(my @u = <STDIN>);
+    print norm_one($_), "\n" for @u;
+    exit 0;
+}
+norm_url() if $sub eq 'norm_url';
+
+# ---- the ledger: TSV files under <dir>/docs/.local/research/, sealed by a digest of all their rows
+my @FILES = qw(angles.tsv sources.tsv fetch.tsv claims.tsv votes.tsv profile.tsv);
+sub base { my $d = shift; "$d/docs/.local/research" }
+sub rows { # file -> [ [fields], … ]; a missing file is an empty ledger
+    my $f = shift;
+    open my $h, '<', $f or return [];
+    my @r;
+    while (my $l = <$h>) { chomp $l; next if $l eq ''; push @r, [split /\t/, $l, -1] }
+    close $h; \@r
+}
+sub put { # file, rows -> rewritten whole (append-only in spirit: the caller passes the rows it read plus new ones)
+    my ($f, $r) = @_;
+    open my $h, '>', $f or die "cannot write $f: $!\n";
+    print $h join("\t", @$_), "\n" for @$r;
+    close $h;
+}
+sub digest { # dir -> sha of every ledger row in file order
+    my $d = shift; my $m = Digest::MD5->new;
+    for my $f (@FILES) {
+        my $p = base($d) . "/$f";
+        open my $h, '<', $p or next;
+        $m->add("[$f]");
+        while (my $l = <$h>) { $m->add($l) }
+        close $h;
+    }
+    $m->hexdigest
+}
+sub key_of { # dir -> the recorded seal, or ''
+    my $d = shift;
+    open my $h, '<', base($d) . '/.key' or return '';
+    chomp(my $k = <$h> // ''); close $h; $k
+}
+sub rekey { # dir -> records the seal of the ledger as it is now
+    my $d = shift;
+    open my $h, '>', base($d) . '/.key' or die "cannot write the seal: $!\n";
+    print $h digest($d), "\n"; close $h;
+}
+
+norm_url() if $sub eq 'norm_url';
+
+if ($sub eq 'seal') { # -> ok | tamper | none
+    my $d = shift; my $k = key_of($d);
+    if ($k eq '') { print "none\n" } elsif ($k eq digest($d)) { print "ok\n" } else { print "tamper\n" }
+    exit 0;
+}
+if ($sub eq 'init') { # a second run in the same directory is refused: one question at a time
+    my $d = shift; my $prof = shift // 'standard'; my $b = base($d);
+    die "the profile must be standard or light\n" unless $prof =~ /^(?:standard|light)$/;
+    if (key_of($d) ne '') { print "exists\n"; exit 0 }
+    require File::Path;
+    File::Path::make_path($b) or die "cannot create $b: $!\n";
+    for (@FILES) { open my $h, '>', "$b/$_" or die "cannot write $b/$_: $!\n"; close $h }
+    put("$b/profile.tsv", [[$prof]]) if $prof ne 'standard'; # standard is the empty file: a ledger without one is standard too
+    rekey($d);
+    print "started\n"; exit 0;
+}
+# ---- every subcommand below reads the run: no run, or a ledger edited by hand, stops here
+my $dir = shift or die "no directory\n";
+my $k0 = key_of($dir);
+die "no research run in $dir (research_ctl.sh init first)\n" if $k0 eq '';
+die "LEDGER TAMPER: the ledger of $dir was edited by hand\n" if $k0 ne digest($dir);
+my $B = base($dir);
+my ($A, $S, $F, $C, $V, $P) = map { rows("$B/$_") } @FILES;
+# the profile is part of the sealed ledger: light is a smaller run (fewer angles, sources and voted claims), the same rules
+my $PROFILE = @$P ? $P->[0][0] : 'standard';
+my $MAX_ANGLES = 6;
+if ($PROFILE eq 'light') { $MAX_FETCH = 6; $MAX_CLAIMS = 6; $MAX_ANGLES = 3 }
+
+sub next_id { # rows, prefix -> one above the highest id ever given: a dropped row keeps its number, none is reused
+    my ($r, $p) = @_; my $n = 0;
+    for (@$r) { $n = $1 if $_->[0] =~ /^$p(\d+)$/ && $1 > $n }
+    sprintf '%s%02d', $p, $n + 1;
+}
+sub clean { # a tab or newline in a value would split the row or forge one: both become one space
+    my $v = shift; $v =~ s/[\t\r\n]+/ /g; $v =~ s/ +$//; $v
+}
+
+sub slurp { my $f = shift; open my $h, '<:raw', $f or return ''; local $/; my $t = <$h>; close $h; defined $t ? $t : '' }
+sub page_text { # a fetched page (html or plain text) -> its text: scripts, styles and tags gone, entities decoded
+    my $t = shift;
+    $t =~ s{<(script|style|noscript)\b.*?</\1\s*>}{ }gis;
+    $t =~ s/<!--.*?-->/ /gs;
+    $t =~ s/<[^>]*>/ /g;
+    my %e = (amp => '&', lt => '<', gt => '>', quot => '"', apos => "'", nbsp => ' ', ndash => '-', mdash => '-',
+             rsquo => "'", lsquo => "'", ldquo => '"', rdquo => '"', hellip => '...');
+    $t =~ s/&#x([0-9a-f]+);/Encode::encode('UTF-8', chr(hex $1))/gie;
+    $t =~ s/&#(\d+);/Encode::encode('UTF-8', chr($1))/ge;
+    $t =~ s/&([a-z]+);/exists $e{lc $1} ? $e{lc $1} : ' '/ge;
+    $t
+}
+sub squash { # text -> the form two spellings of one sentence share: lower case, no white space, no markup or quote marks
+    my $t = shift;
+    $t =~ s/\xE2\x80[\x98\x99\x9C\x9D]//g; $t =~ s/\xE2\x80[\x93\x94]/-/g; $t =~ s/\xC2\xA0/ /g;
+    $t = lc $t;
+    $t =~ s/[\s*`_#>|\\"']+//g;
+    $t
+}
+sub quote_segments { # a quote -> what must appear on the page: its parts between ellipses, squashed; parts shorter
+    # than 8 characters are only asked for when every part is that short
+    my $q = shift;
+    my @s = grep { length } map { squash($_) } split /\xE2\x80\xA6|\.\.\.|\[\.\.\.\]/, $q;
+    my @long = grep { length($_) >= 8 } @s;
+    @long ? @long : @s
+}
+
+if ($sub eq 'angle_add') { # dir label query rationale -> the id
+    die "at most $MAX_ANGLES angles\n" if @$A >= $MAX_ANGLES;
+    my ($label, $query, $why) = map { clean(shift) } 1 .. 3;
+    my $id = sprintf 'a%02d', scalar(@$A) + 1;
+    push @$A, [$id, $label, $query, $why // ''];
+    put("$B/angles.tsv", $A); rekey($dir);
+    print "$id\n"; exit 0;
+}
+if ($sub eq 'source_take') { # dir url title angle relevance -> taken <id> | dupe <id> | budget <dropped id>
+    my ($url, $title, $angle, $rel) = map { clean(shift) } 1 .. 4;
+    die "relevance must be high, medium or low\n" unless exists $REL{$rel};
+    die "the URL must be a full http(s) address a page can be fetched from, not a description or NONE\n"
+        unless $url =~ m{^https?://[^\s/?#]+\.[^\s/?#]+\S*$}i;
+    my $key = norm_one($url);
+    for my $r (@$S) { if ($r->[2] eq $key) { print "dupe $r->[0]\n"; exit 0 } }
+    my $id = next_id($S, "s");
+    # the budget: MAX_FETCH sources in all; once it is spent only a high-relevance result still gets in,
+    # and it takes the place of the lowest-relevance one already taken (that one is dropped, never fetched)
+    # the budget counts active sources that did not fail or prove unreliable: a dead page frees its slot for backfill
+    my %dead = map { $_->[0] => 1 } grep { $_->[1] eq 'failed' || $_->[1] eq 'unreliable' } @$F;
+    my @live = grep { ($_->[6] // 'active') eq 'active' && !$dead{$_->[0]} } @$S;
+    if (@live >= $MAX_FETCH) {
+        # only a source not fetched yet can be displaced: one that has been fetched has its claims in the ledger
+        my %done = map { $_->[0] => 1 } @$F;
+        my ($worst) = sort { $REL{$b->[5]} <=> $REL{$a->[5]} || $a->[0] cmp $b->[0] } grep { !$done{$_->[0]} } @live;
+        if ($worst && $REL{$rel} < $REL{$worst->[5]}) { $_->[6] = 'dropped' for grep { $_->[0] eq $worst->[0] } @$S; print "budget $worst->[0]\n" }
+        else { print "budget -\n"; exit 0 }
+    }
+    push @$S, [$id, $url, $key, $title, $angle, $rel, 'active'];
+    put("$B/sources.tsv", $S); rekey($dir);
+    print "taken $id\n"; exit 0;
+}
+sub norm_one { # url -> its dedup key: scheme-independent, host without www. and port, path without a trailing slash,
+    # tracking parameters dropped, everything lower-cased. The bundled workflow keeps a path's case; here a page
+    # fetched twice under two spellings would be two sources with two sets of claims, so the key is the stricter one
+    my $u = shift; $u =~ s/^\s+|\s+$//g;
+    unless ($u =~ m{^[a-z][a-z0-9+.-]*://(?:[^/?#\\]*@)?(?:www\.)?([^/:?#@\\]+)(?::\d+)?([^?#]*)(?:\?([^#]*))?}i) { return lc $u }
+    my ($h, $p, $q) = ($1, $2, $3 // '');
+    $p =~ s{/$}{};
+    my @k = grep { length && !/^(?:utm_[^=]*|gclid|fbclid|msclkid)(?:=|$)/i } split /&/, $q;
+    lc($h) . lc($p) . (@k ? '?' . lc(join('&', @k)) : '');
+}
+if ($sub eq 'source_fetch') { # dir id quality [date] -> records the fetch; a failed or unreliable source yields no claims
+    my ($id, $q, $date) = (shift, shift, shift // '');
+    die "quality must be one of: " . join(' ', sort keys %QUAL) . "\n" unless exists $QUAL{$q};
+    my ($s) = grep { $_->[0] eq $id } @$S or die "no source $id\n";
+    die "source $id was dropped for the fetch budget: it is not fetched\n" if ($s->[6] // 'active') eq 'dropped';
+    # the host rule: a page from a user-generated host is no better than the ceiling of its kind, whatever the scout said
+    my $ceil = host_ceiling($s->[2]); my $note = '';
+    if (defined $ceil && $QUAL{$q} < $QUAL{$ceil}) { $note = " (the scout said $q; the host rule caps it at $ceil)"; $q = $ceil }
+    @$F = grep { $_->[0] ne $id } @$F;
+    push @$F, [$id, $q, clean($date)];
+    put("$B/fetch.tsv", $F); rekey($dir);
+    print "fetched $id $q$note\n"; exit 0;
+}
+if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
+    my ($sid, $claim, $quote, $imp) = map { clean(shift) } 1 .. 4;
+    die "importance must be central, supporting or tangential\n" unless exists $IMP{$imp};
+    my ($s) = grep { $_->[0] eq $sid } @$S or die "no source $sid\n";
+    my ($f) = grep { $_->[0] eq $sid } @$F or die "source $sid was not fetched (research_ctl.sh source fetch first)\n";
+    die "a source of quality $f->[1] yields no claims\n" if $f->[1] eq 'failed' || $f->[1] eq 'unreliable';
+    die "the claim and its quote must not be empty\n" unless length $claim && length $quote;
+    # the page check (done by research_ctl.sh, which fetched the page): a page that is gone yields no claim, a quote
+    # that is not on the page is refused, a page that could not be read leaves the quote "unchecked" (said so on
+    # every later line); the checksum of the page the quote was found on is kept in the row
+    my ($status, $page) = (shift // '', shift // '');
+    my ($check, $sha) = ('unchecked', '');
+    die "source $sid answers HTTP $status: the page is gone, so no quote can come from it (research_ctl.sh source fetch <dir> $sid failed)\n"
+        if $status =~ /^(?:404|410)$/;
+    my $text = ($status =~ /^2\d\d$/ && length $page && -f $page) ? squash(page_text(slurp($page))) : '';
+    if (length($text) >= 300) { # a page with less text than that is a script shell or a stub: nothing to check against
+        for my $seg (quote_segments($quote)) {
+            die "the quote is not on the page of source $sid (checked against the page itself): \"" . substr($seg, 0, 60)
+                . "\" — quote the page, do not paraphrase it\n" if index($text, $seg) < 0;
+        }
+        $check = 'ok'; $sha = Digest::MD5::md5_hex(slurp($page));
+    }
+    my $id = sprintf 'c%02d', scalar(@$C) + 1;
+    push @$C, [$id, $sid, $imp, $claim, $quote, $check, $sha];
+    put("$B/claims.tsv", $C); rekey($dir);
+    print "$id $check\n"; exit 0;
+}
+if ($sub eq 'vote') { # dir claim id, vote no, refuted|upheld, high|medium|low, evidence [counter source] -> recorded
+    # at file level the arguments are in @ARGV (shift without a name takes from it); they are taken once, by position
+    # the echo is the start of the claim's own text, copied from the verifier's reply: a vote carried to the wrong
+    # claim id (a verifier's answer filed under its neighbour) does not match and is refused
+    my @a = @ARGV;
+    my $cid = clean($a[0] // ''); my $echo = clean($a[1] // ''); my $no = $a[2] // ''; my $verdict = $a[3] // '';
+    my $conf = $a[4] // ''; my $ev = clean($a[5] // ''); my $counter = clean($a[6] // '');
+    my ($c) = grep { $_->[0] eq $cid } @$C or die "no claim $cid\n";
+    die "claim $cid is $c->[2], not central: only central claims are voted on\n" unless $c->[2] eq 'central';
+    my ($ne, $nc) = (squash($echo), squash($c->[3]));
+    my $need = length($nc) < 12 ? length($nc) : 12;
+    die "the echo of the claim is too short: copy at least its first words ($need characters once white space is dropped)\n"
+        if length($ne) < $need;
+    die "the echo does not match claim $cid (\"" . substr($c->[3], 0, 50) . "…\"): this vote belongs to another claim — check the claim id the verifier was given\n"
+        if index($nc, $ne) < 0;
+    die "the vote number must be 1..$VOTES\n" unless $no =~ /^[1-9]\d*$/ && $no <= $VOTES;
+    die "the verdict must be refuted, upheld or unverifiable\n" unless $verdict =~ /^(?:refuted|upheld|unverifiable)$/;
+    die "the confidence must be high, medium or low\n" unless $conf =~ /^(?:high|medium|low)$/;
+    die "a vote carries evidence: a specific reason, not a bare verdict\n" unless length $ev;
+    die "vote $no on $cid is already recorded\n" if grep { $_->[0] eq $cid && $_->[1] == $no } @$V;
+    # who cast it: RESEARCH_VOTER=self when the driver voted itself (no independent verifier was available); the
+    # column is a disclosure, not a gate: stats and the report check name such votes so the report has to say so
+    my $voter = ($ENV{RESEARCH_VOTER} // '') eq 'self' ? 'self' : '';
+    push @$V, [$cid, $no, $verdict, $conf, $ev, $counter, ($voter ? ($voter) : ())]; # an ordinary vote keeps its six columns
+    put("$B/votes.tsv", $V); rekey($dir);
+    print "recorded $cid vote $no $verdict $conf" . ($voter ? ' (self-cast)' : '') . "\n"; exit 0;
+}
+sub host_ceiling { # source key (host/path) -> the worst quality its host allows, or undef: user-generated hosts are no primary
+    my $k = shift; my ($h) = $k =~ m{^([^/?#]+)};
+    return undef unless defined $h;
+    # the table is data, not code: references/host-ceiling.tsv (host<TAB>forum|blog, # comments), next to this script's skill
+    my $tbl = ($ENV{RESEARCH_HOST_TABLE} // '') ne '' ? $ENV{RESEARCH_HOST_TABLE}
+            : do { require File::Basename; File::Basename::dirname(Cwd::abs_path($0)) . '/../references/host-ceiling.tsv' };
+    open my $th, '<', $tbl or die "the host table $tbl is missing: it is part of the research skill\n";
+    while (my $l = <$th>) {
+        chomp $l; next if $l =~ /^\s*(?:#|$)/;
+        my ($d, $lv) = split /\t/, $l;
+        next unless defined $lv && exists $QUAL{$lv};
+        return $lv if $h eq $d || $h =~ /\.\Q$d\E$/;
+    }
+    undef
+}
+sub tally { # claim id -> (upheld, refuted, verdict); verdict: confirmed | refuted | unverifiable | open
+    # Two refutations kill a claim; two upheld confirm it: the third vote is cast only on a split (one each) or when the
+    # first two are unverifiable with a refutation between them. Two unverifiable votes close it unverifiable: no refutation.
+    # After three votes with no two in agreement it is unverifiable, a conclusion the gate accepts and the report never
+    # states as a finding. A short count is a run not finished, never a finding. Order of the votes does not matter.
+    my $cid = shift;
+    my @v = grep { $_->[0] eq $cid } @$V;
+    my $up = grep { $_->[2] eq 'upheld' } @v;
+    my $re = grep { $_->[2] eq 'refuted' } @v;
+    my $un = grep { $_->[2] eq 'unverifiable' } @v;
+    return ($up, $re, 'refuted') if $re >= $KILL;
+    return ($up, $re, 'confirmed') if $up >= $AGREE;
+    return ($up, $re, 'unverifiable') if $un >= $AGREE || @v >= $VOTES;
+    return ($up, $re, 'open');
+}
+sub verdict_of { # claim row -> the verdict the report and the status see: a supporting or tangential claim is not voted
+    my $c = shift;
+    return 'unvetted' unless $c->[2] eq 'central';
+    (tally($c->[0]))[2]
+}
+if ($sub eq 'tally') { my ($u, $r, $t) = tally(shift); print "$u $r $t\n"; exit 0 }
+if ($sub eq 'verify_open') { # the claims to verify, best first, at most MAX_CLAIMS: id<TAB>source id<TAB>importance<TAB>claim<TAB>quote<TAB>url
+    my (%fq) = map { $_->[0] => $_->[1] } @$F;
+    my (%su) = map { $_->[0] => $_->[1] } @$S;
+    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $QUAL{$fq{$a->[1]} // 4} <=> $QUAL{$fq{$b->[1]} // 4} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
+    print join("\t", $_->[0], $_->[1], $_->[2], $_->[3], $_->[4], $su{$_->[1]} // '', $_->[5] || 'unchecked'), "\n" for @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)];
+    exit 0;
+}
+sub pool_health { # -> (usable sources with >=1 claim, primary/secondary sources with >=1 checked quote, budget slots left)
+    my %live = map { $_->[0] => $_ } grep { ($_->[6] // 'active') eq 'active' } @$S;
+    my %fq = map { $_->[0] => $_->[1] } @$F;
+    my (%has_claim, %auth_ok);
+    for my $c (@$C) {
+        my $sid = $c->[1];
+        next unless $live{$sid};
+        my $q = $fq{$sid} // '';
+        next if $q eq 'failed' || $q eq 'unreliable';
+        $has_claim{$sid} = 1;
+        $auth_ok{$sid} = 1 if ($q eq 'primary' || $q eq 'secondary') && ($c->[5] // '') eq 'ok';
+    }
+    my $live_usable = grep { my $q = $fq{$_} // ''; $q ne 'failed' && $q ne 'unreliable' } keys %live;
+    my $left = $MAX_FETCH - $live_usable;
+    $left = 0 if $left < 0;
+    (scalar(keys %has_claim), scalar(keys %auth_ok), $left)
+}
+# One number-with-a-unit recognizer, used by report_check and by the quant_central count. Arabic digits only; the unit list
+# is x ×  倍 % 秒 分钟 毫秒 ms s MB GB KB 个 条 次 天 年. A number led by 第 (第 3 个) is an ordinal, and a 4-digit year (2024年)
+# is a calendar date: neither is a quantity.
+my $UNIT = qr/(?:[xX]|\xC3\x97|\xE5\x80\x8D|%|\xEF\xBC\x85|\xE7\xA7\x92|\xE5\x88\x86\xE9\x92\x9F|\xE6\xAF\xAB\xE7\xA7\x92|ms\b|s\b|MB|GB|KB|\xE4\xB8\xAA|\xE6\x9D\xA1|\xE6\xAC\xA1|\xE5\xA4\xA9|\xE5\xB9\xB4)/;
+my $NUMTOK = qr/(?<![\d.])(?<!\xE7\xAC\xAC)(?<!\xE7\xAC\xAC )(?!\d{4}\xE5\xB9\xB4)\d+(?:\.\d+)?(?:\s*(?:[-~]|\xE2\x80[\x93\x94])\s*\d+(?:\.\d+)?)?\s*$UNIT(?![A-Za-z])/;
+sub has_quant { my $t = shift; $t =~ $NUMTOK ? 1 : 0 }
+if ($sub eq 'pool_note') {
+    exit 0 unless @$C;
+    my ($usable, $auth_ok, $left) = pool_health();
+    if ($usable < 4 || $auth_ok < 2) {
+        my $tail = $left > 0
+            ? "$left fetch slot(s) left) — consider backfill search for independent benchmarks or primary docs"
+            : "0 fetch slot(s) left) — note this source-pool gap in report limitations";
+        print "thin source pool (usable=$usable, primary/secondary with checked quotes=$auth_ok; $tail\n";
+    }
+    my $conf = grep { verdict_of($_) eq 'confirmed' } @$C;
+    my $quant = grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C;
+    print "no central claim carries a number with a unit (quant_central=0): a checkpoint for one more search for a measured figure, or say so in the limitations\n" if $conf >= 1 && $quant == 0;
+    exit 0;
+}
+if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
+    my %live = map { $_->[0] => 1 } grep { ($_->[6] // 'active') eq 'active' } @$S;
+    my %fetched = map { $_->[0] => 1 } @$F;
+    my %n = (open => 0, confirmed => 0, refuted => 0, unverifiable => 0, unvetted => 0);
+    $n{ verdict_of($_) }++ for @$C;
+    my $ncentral = scalar(grep { $_->[2] eq 'central' } @$C);
+    my ($usable, $auth_ok) = pool_health();
+    my $nself = scalar(grep { ($_->[6] // '') eq 'self' } @$V);
+    print "profile\t$PROFILE\n";
+    print "independence\t" . (!@$V || !$nself ? 'independent' : $nself == @$V ? 'self' : 'mixed') . "\n";
+    print "angles\t" . scalar(@$A) . "\n";
+    print "sources\t" . scalar(keys %live) . "\n";
+    print "dropped\t" . (scalar(@$S) - scalar(keys %live)) . "\n";
+    print "fetched\t" . scalar(grep { $live{$_} } keys %fetched) . "\n";
+    print "pending\t" . scalar(grep { $live{$_} && !$fetched{$_} } keys %live) . "\n";
+    print "usable_sources\t$usable\n";
+    print "authoritative_ok\t$auth_ok\n";
+    print "claims\t" . scalar(@$C) . "\n";
+    print "self_votes\t" . scalar(grep { ($_->[6] // '') eq 'self' } @$V) . "\n";
+    print "quant_central\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C) . "\n";
+    print "to_verify\t" . ($ncentral < $MAX_CLAIMS ? $ncentral : $MAX_CLAIMS) . "\n";
+    print "$_\t" . ($n{$_} // 0) . "\n" for qw(open confirmed refuted unverifiable unvetted);
+    exit 0;
+}
+if ($sub eq 'verify_gate') { # exit 0 when every claim on the verify list has a verdict; else exit 3 and one line
+    # per unfinished claim: id, votes cast, of VOTES, the claim
+    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
+    @rank = @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)] if @rank;
+    my @open = grep { (tally($_->[0]))[2] eq 'open' } @rank;
+    exit 0 unless @open;
+    for my $c (@open) { # votes cast = every vote on the claim, an unverifiable one included
+        my $cid = $c->[0];
+        print join("\t", $cid, scalar(grep { $_->[0] eq $cid } @$V), $VOTES, $c->[3]), "\n";
+    }
+    exit 3;
+}
+if ($sub eq 'export') { # the confirmed claims, for another skill to read: claim id, source id, url, quality, quote check,
+    # independence, claim, quote — one TSV row each. Only once the gate has passed (every claim on the list has a verdict).
+    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
+    @rank = @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)] if @rank;
+    if (my $n = scalar(grep { (tally($_->[0]))[2] eq 'open' } @rank)) { print "gate\t$n\n"; exit 3 }
+    my %su = map { $_->[0] => $_->[1] } @$S; my %fq = map { $_->[0] => $_->[1] } @$F;
+    for my $c (@$C) {
+        next unless $c->[2] eq 'central' && (tally($c->[0]))[2] eq 'confirmed';
+        my @v = grep { $_->[0] eq $c->[0] } @$V; my $ns = scalar(grep { ($_->[6] // '') eq 'self' } @v);
+        my $ind = !$ns ? 'independent' : $ns == @v ? 'self' : 'mixed';
+        print join("\t", $c->[0], $c->[1], $su{$c->[1]} // '', $fq{$c->[1]} // '', $c->[5] || 'unchecked', $ind, $c->[3], $c->[4]), "\n";
+    }
+    exit 0;
+}
+if ($sub eq 'claim_list') { # verdict<TAB>source id<TAB>claim id<TAB>importance<TAB>claim<TAB>url: confirmed, refuted, open
+    my %su = map { $_->[0] => $_->[1] } @$S;
+    my %order = (confirmed => 0, refuted => 1, unverifiable => 2, unvetted => 3, open => 4);
+    my @l = map { [ verdict_of($_), $_->[1], $_->[0], $_->[2], $_->[3], $su{$_->[1]} // '', $_->[5] || 'unchecked' ] } @$C;
+    @l = sort { $order{$a->[0]} <=> $order{$b->[0]} || $IMP{$a->[3]} <=> $IMP{$b->[3]} || $a->[2] cmp $b->[2] } @l;
+    print join("\t", @$_), "\n" for @l;
+    exit 0;
+}
+sub num_key { # a number with its unit -> the spelling both the report and the ledger text are compared in
+    my $t = shift; $t =~ s/\s+//g; $t = lc $t;
+    $t =~ s/\xE2\x80[\x93\x94]|~/-/g; $t =~ s/\xC3\x97/x/g; $t =~ s/\xE5\x80\x8D/x/g; $t =~ s/\xEF\xBC\x85/%/g; $t
+}
+if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | note<TAB>text | cited<TAB>n; exit 1 on a problem
+    # Structure only: which claim ids the report names and where, and whether each number with a unit is spelled in
+    # a confirmed claim or its quote. What the report says about them is for the reader, not for this check.
+    my $file = shift; open my $h, '<:raw', $file or die "cannot read the report $file\n";
+    my @lines = <$h>; close $h;
+    my %t = map { $_->[0] => verdict_of($_) } @$C;
+    my %row = map { $_->[0] => $_ } @$C;
+    my $g_conf = num_key(join ' ', map { $row{$_}[3] . ' ' . $row{$_}[4] } grep { $t{$_} eq 'confirmed' } keys %t);
+    my $g_all = num_key(join ' ', map { $row{$_}[3] . ' ' . $row{$_}[4] } grep { $t{$_} eq 'confirmed' || $t{$_} eq 'unvetted' } keys %t);
+    my ($zone, @problem, %cited) = ('body');
+    my $n = 0;
+    for my $l (@lines) {
+        $n++;
+        if ($l =~ /^\s{0,3}#{1,6}\s*(.*)/) {
+            my $hd = $1;
+            $zone = $hd =~ /\xE9\x99\x84\xE5\xBD\x95|appendix/i ? 'appendix'
+                  : $hd =~ /\xE5\xB1\x80\xE9\x99\x90|limitation/i ? 'limits'
+                  : $hd =~ /\xE6\x9D\xA5\xE6\xBA\x90|sources?\b/i ? 'sources' : 'body';
+        }
+        my $marked = $l =~ /旁证|未核验|unvetted/i; # a line that says it rests on an unvoted supporting claim
+        my %line_ids; # the ledger claims this line names: a number with a unit on it has to come from one of them
+        while ($l =~ /(?<![A-Za-z0-9])(c\d{2,})(?![A-Za-z0-9])/g) {
+            my $id = $1;
+            $line_ids{$id} = 1 if exists $t{$id};
+            unless (exists $t{$id}) { push @problem, [$n, "claim $id is not in the ledger"]; next }
+            $cited{$id} = 1 if $zone eq 'body' && $t{$id} eq 'confirmed';
+            if ($t{$id} eq 'open') { push @problem, [$n, "claim $id has no verdict yet: an open claim is written nowhere in the report"] }
+            elsif ($t{$id} eq 'unvetted') { push @problem, [$n, "claim $id is a supporting claim, not voted: cite it only as 旁证 on a line marked 未核验, outside the appendix"] unless $zone eq 'sources' || ($marked && $zone ne 'appendix') }
+            elsif ($t{$id} eq 'refuted' && $zone ne 'appendix') { push @problem, [$n, "claim $id was refuted: it belongs in the appendix of refuted claims only"] }
+            elsif ($t{$id} eq 'unverifiable' && $zone eq 'body') { push @problem, [$n, "claim $id is unverifiable (no verifier could check it): it belongs in the limitations, not among the findings"] }
+        }
+        next if $zone eq 'appendix' || $zone eq 'sources' || $l =~ /\xE6\x8E\xA8\xE6\x96\xAD|inferred/i; # appendix, source titles and lines marked as inference are exempt
+        my $bound = %line_ids ? num_key(join ' ', map { $row{$_}[3] . ' ' . $row{$_}[4] } keys %line_ids) : undef;
+        while ($l =~ /($NUMTOK)/g) {
+            my $tok = $1; my $k = num_key($tok);
+            if (index($marked ? $g_all : $g_conf, $k) < 0) {
+                push @problem, [$n, "\"$tok\" is not spelled in any confirmed claim or quote: use the ledger's own number, or mark the line as an inference (推断)"];
+            } elsif (defined $bound && index($bound, $k) < 0) {
+                push @problem, [$n, "\"$tok\" is not in the claim or quote of " . join(', ', sort keys %line_ids) . ", the claim(s) this line cites: put the number on the line of the claim that has it, or mark the line as an inference (推断)"];
+            }
+        }
+    }
+    my $conf = grep { $_ eq 'confirmed' } values %t;
+    push @problem, [0, "the body cites no confirmed claim: each finding carries the id of the claim it rests on, like [c07]"] if $conf && !%cited;
+    print join("\t", 'problem', @$_), "\n" for @problem;
+    my @unchecked = sort grep { $cited{$_} && ($row{$_}[5] || 'unchecked') ne 'ok' } keys %cited;
+    print "note\tthe quotes of cited claim(s) @unchecked could not be checked against their pages: say so in the limitations\n" if @unchecked;
+    my $self_n = scalar(grep { $cited{$_->[0]} && ($_->[6] // '') eq 'self' } @$V);
+    print "note\t$self_n vote(s) on cited claims were cast by the driver itself, not by independent verifiers: say so in the limitations\n" if $self_n;
+    print "cited\t" . scalar(keys %cited) . "\n";
+    exit(@problem ? 1 : 0);
+}
+if ($sub eq 'next_step') { # what a new session does next, from the counts alone
+    my %live = map { $_->[0] => 1 } grep { ($_->[6] // 'active') eq 'active' } @$S;
+    my %fetched = map { $_->[0] => 1 } @$F;
+    my $pending = scalar(grep { $live{$_} && !$fetched{$_} } keys %live);
+    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
+    @rank = @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)] if @rank;
+    my $open = scalar(grep { (tally($_->[0]))[2] eq 'open' } @rank);
+    if (!@$A) { print "step\tangles: add " . ($PROFILE eq 'light' ? '2 or 3' : '3 to 6') . " search angles (research_ctl.sh angle add)\n" }
+    elsif ($pending) { print "step\tfetch: $pending source(s) not fetched yet (WebFetch, then research_ctl.sh source fetch, then claim add)\n" }
+    elsif (!@$C) { print "step\tsearch: no claim yet, search more angles and fetch sources\n" }
+    elsif ($open) { print "step\tverify: $open claim(s) on the list have no verdict (research_ctl.sh verify open)\n" }
+    else { print "step\treport: every claim has a verdict, write the report from the confirmed ones\n" }
+    exit 0;
+}
+die "unknown subcommand '$sub'\n";
