@@ -149,7 +149,8 @@ case "$sub" in
 init)
     prof="${2:-standard}"
     [[ "$prof" == standard || "$prof" == light ]] || { echo "error: the profile is standard or light" >&2; exit 2; }
-    out="$(led_run init "$dir" "$prof")" || { echo "error: cannot start the ledger: $out" >&2; exit 2; }
+    # the ledger's own reason travels with its exit status (die ends on stderr): it is said once, after "cannot start"
+    out="$(led_run init "$dir" "$prof" 2>&1)" || { echo "error: cannot start the ledger: $(printf '%s\n' "$out" | sed 's/ at .*line [0-9]*.*$//')" >&2; exit 2; }
     if [[ "$out" == exists ]]; then
         echo "REFUSED: a research run already exists in $base (one question per directory; its question: $(head -c 200 "$q_file" 2>/dev/null))"
         say_next "bash $(sq "$here/research_ctl.sh") resume $(sq "$dir") — to go on with that run; for a new question use another directory"

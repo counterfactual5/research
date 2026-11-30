@@ -71,8 +71,17 @@ if ($sub eq 'init') { # a second run in the same directory is refused: one quest
     my $d = shift; my $prof = shift // 'standard'; my $b = base($d);
     die "the profile must be standard or light\n" unless $prof =~ /^(?:standard|light)$/;
     if (key_of($d) ne '') { print "exists\n"; exit 0 }
+    if (-d $b) { # a research directory without its seal: it is used again only while it holds nothing (an init that was
+        # interrupted before the seal was written). With ledger rows in it, this script did not seal it or its .key was
+        # removed by hand: nothing in it is overwritten, least of all by a fresh run that would make it trusted again
+        # (profile.tsv is init's own file, so a light run interrupted mid-init still starts over)
+        my @left = grep { -s "$b/$_" } (grep { $_ ne 'profile.tsv' } @FILES), 'question.txt';
+        die "there is a research directory without its seal in $b, and it holds a ledger (" . join(' ', @left) . "): "
+            . "research_ctl.sh did not write it that way, or its .key was removed. Nothing in it is overwritten; "
+            . "move it away by hand to start a new run here\n" if @left;
+    }
     require File::Path;
-    File::Path::make_path($b) or die "cannot create $b: $!\n";
+    File::Path::make_path($b); # makes what is missing and dies when it cannot; on a directory that is already there it returns 0
     for (@FILES) { open my $h, '>', "$b/$_" or die "cannot write $b/$_: $!\n"; close $h }
     put("$b/profile.tsv", [[$prof]]) if $prof ne 'standard'; # standard is the empty file: a ledger without one is standard too
     rekey($d);
