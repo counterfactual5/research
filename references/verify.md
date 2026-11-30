@@ -18,9 +18,9 @@
 bash <本目录>/scripts/research_ctl.sh verify open <目录>
 ```
 
-只列 `central` 主张（`supporting` 与 `tangential` 不核验，见 [计票规则](#计票规则)），按来源质量（`primary` 在前）排好序，最多 25 条，每行：主张编号、来源编号、重要性、主张、引句、来源 URL、引句核对（`ok` 是脚本对着原页面验过这句话，`unchecked` 是没验成）。
+只列 `central` 主张（`supporting` 与 `tangential` 不核验，见 [计票规则](#计票规则)），先按重要性、再按来源质量（`primary` 在前）、最后按编号排好序，最多 25 条（轻档 6 条），每行：主张编号、来源编号、重要性、主张、引句、来源 URL、引句核对（`ok` 是脚本对着原页面验过这句话，`unchecked` 是没验成）。
 
-排在 25 条之外的主张不核验，也不进报告；`status` 的 `to_verify` 和 `claims` 不相等时说明有主张被截掉了，报告的局限一节要写明。
+清单只有一个：`verify done`、`export`、`resume` 问的都是这里列出的主张，照单投完票门禁就过。排在清单之外的主张不核验，结论是 `unvetted`（同 supporting）：`verify task` 和 `verify vote` 都拒绝（退出 1），不挡门禁；报告的局限一节写明有多少条、大致是什么内容。
 
 ## 核验任务
 
@@ -34,7 +34,7 @@ task 文本由脚本按 [verify-task.tpl](verify-task.tpl) 和账本填好，**�
 bash <本目录>/scripts/research_ctl.sh verify task <目录> <主张编号> <1|2|3>
 ```
 
-脚本只填主张、引句、来源 URL、来源质量和引句核对，不带任何其他核验者的结论。主张不在清单上（不是 `central`、或排在 25 条之外）时拒绝，退出 1。检查清单第 1–8 条都在模板里，改清单改模板，不要改驱动者的粘贴。
+脚本只填主张、引句、来源 URL、来源质量和引句核对，不带任何其他核验者的结论。主张不在清单上（不是 `central`、或排在清单之外）时拒绝，退出 1。检查清单第 1–8 条都在模板里，改清单改模板，不要改驱动者的粘贴。
 
 
 「拿不准且有疑点时选 refuted」是有意偏向保守：放过一条错的主张，比误杀一条对的主张代价更高，因为前者会进报告。但「没法核对」是另一回事，它走 `unverifiable`，不会被算成被证伪的发现。
@@ -55,6 +55,7 @@ bash <本目录>/scripts/research_ctl.sh verify vote <目录> <主张编号> "<�
 | 证据为空 | 退回给核验者要具体理由，或这票作废、另派一个 |
 | 主张编号不存在 | 对照 `verify open` 的输出核对编号 |
 | 回显与该主张对不上 / 太短 | 这票属于别的主张：对照核验者收到的 task，记到它真正的主张名下；不要改回显去迁就 |
+| 主张排在清单之外 | 不投。它是 `unvetted`，报告局限里写明；`verify open` 没列它 |
 
 核验任务的工具调用上限由 `verify task` 按结构写入：来源质量 `primary` 且引句核对 `ok` 的主张 8 次，其余 12 次。核验者没有给出明确结论、或超出工具调用上限没做完时，这票**不记**，另派一个核验者补上这个票号。不要替它猜一个结论入账。
 
@@ -68,9 +69,9 @@ bash <本目录>/scripts/research_ctl.sh verify vote <目录> <主张编号> "<�
 | 至少 2 票 `upheld`（且反驳不足 2 票） | `confirmed`，立刻成立，不等第三票 |
 | 至少 2 票 `unverifiable`，或 3 票齐全但没有任何两票一致 | `unverifiable`：没人能核对，不是被证伪 |
 | 其他（票数不够，比如 1 对 1） | `open`，还没结论，补第 3 票 |
-| `supporting` / `tangential` 主张 | `unvetted`：不派核验者，不挡门禁；报告里只能作为「未核验旁证」引用 |
+| `supporting` / `tangential` 主张，以及排在清单之外的 `central` 主张 | `unvetted`：不派核验者，不挡门禁；报告里只能作为「未核验旁证」引用 |
 
-`confirmed`、`refuted`、`unverifiable` 是 central 主张的结论，门禁认这三个；`unvetted` 不需要结论。`unverifiable` 的主张不进报告正文，只在局限一节说「没能核对」。票数不够时是 `open`，不是「未通过」：这里每张票都由本 skill 派发，票不够说明还没做完，不是一种发现。
+`confirmed`、`refuted`、`unverifiable` 是清单上 `central` 主张的结论，门禁认这三个；`unvetted` 不需要结论。`unverifiable` 的主张不进报告正文，只在局限一节说「没能核对」。票数不够时是 `open`，不是「未通过」：这里每张票都由本 skill 派发，票不够说明还没做完，不是一种发现。
 
 ## 门禁与退出码
 

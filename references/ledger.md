@@ -49,7 +49,7 @@
 | 相关度 | `high` `medium` `low` |
 | 质量 | `primary` `secondary` `blog` `forum` `unreliable` `failed` |
 | 重要性 | `central` `supporting` `tangential` |
-| 结论 | `refuted` `upheld` `unverifiable`（只有 `central` 主张有结论；其余为 `unvetted`，不派票） |
+| 结论 | `refuted` `upheld` `unverifiable`（只有清单上的 `central` 主张有结论；`supporting` / `tangential` 主张和排在清单之外的 `central` 主张为 `unvetted`，不派票） |
 | 把握 | `high` `medium` `low` |
 
 值里的制表符和换行会被换成空格，所以一条值再长也只占一行。
@@ -69,6 +69,7 @@
 | 来源质量为 `failed` / `unreliable` | `REFUSED: a source of quality … yields no claims` | 1 | 这条来源不出主张 |
 | 抓取已被挤掉的来源 | `REFUSED: source sNN was dropped` | 1 | 不抓它 |
 | 票号已用过 | `REFUSED: vote N on cNN is already recorded` | 1 | 用另一个票号 |
+| 给排在清单之外的主张投票 | `REFUSED: claim cNN is beyond the claim budget` | 1 | 不投；它是 `unvetted`，报告局限里写明 |
 | 主张回显对不上 / 太短 | `REFUSED: the echo does not match claim cNN` | 1 | 这票属于别的主张，改记到它的主张名下 |
 | 来源不是完整的 http(s) 地址 | `REFUSED: the URL must be a full http(s) address` | 1 | 搜索结果没有 URL 就不入账 |
 | 引文不在来源页面上 | `REFUSED: the quote is not on the page of source sNN` | 1 | 重新抓页面，照原文引，不要转述 |
@@ -82,7 +83,7 @@
 
 页面校验用 `curl` 取页面。`RESEARCH_NO_FETCH=1` 跳过校验（所有引句记为 `unchecked`，无网络环境用）；`RESEARCH_FETCH_CMD=<命令>` 换掉 curl（以 `<命令> <url> <输出文件>` 调用，标准输出打印 HTTP 状态码，测试用）。页面答 403 或 406（有的站拒绝浏览器式 UA 或没有 `Accept`）时，只读地换一套头（`curl/8.4.0` UA + `Accept: text/html`）重试一次，超时不变、不重试第三次；换 `RESEARCH_FETCH_CMD` 时重试以第三个参数 `alt` 调用。
 
-预算：最多抓 15 个有效来源（`failed` / `unreliable` 不占名额，方便补搜），最多核验 25 条 `central` 主张。核验哪 25 条由脚本排序决定，先按重要性再按来源质量，驱动者不能指定。
+预算：最多抓 15 个有效来源（`failed` / `unreliable` 不占名额，方便补搜），最多核验 25 条 `central` 主张。核验哪 25 条由脚本排序决定，先按重要性再按来源质量，驱动者不能指定。这份清单只有一份：`verify open` 列出的就是 `verify done` 要的，`export` 和 `resume` 也读它。
 
 ## 封条与篡改
 

@@ -90,6 +90,18 @@ my $PROFILE = @$P ? $P->[0][0] : 'standard';
 my $MAX_ANGLES = 6;
 if ($PROFILE eq 'light') { $MAX_FETCH = 6; $MAX_CLAIMS = 6; $MAX_ANGLES = 3 }
 
+# the verify list: the central claims that are verified, best first — importance, then the quality of their source, then
+# the id — at most MAX_CLAIMS. One list answers every question about it (verify open, verify task, the gate, export,
+# next_step, status): a claim it shows is one the gate asks for, and no other. The gate once took the first MAX_CLAIMS
+# central claims by id while verify open showed the best MAX_CLAIMS by source; with more central claims than the budget
+# it then asked for verdicts on claims the list had never shown, and no run could pass it by the documented route
+sub verify_list {
+    my %fq = map { $_->[0] => $_->[1] } @$F;
+    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $QUAL{$fq{$a->[1]} // 4} <=> $QUAL{$fq{$b->[1]} // 4} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
+    @rank > $MAX_CLAIMS ? @rank[0 .. $MAX_CLAIMS - 1] : @rank
+}
+my %ON_LIST = map { $_->[0] => 1 } verify_list();
+
 sub next_id { # rows, prefix -> one above the highest id ever given: a dropped row keeps its number, none is reused
     my ($r, $p) = @_; my $n = 0;
     for (@$r) { $n = $1 if $_->[0] =~ /^$p(\d+)$/ && $1 > $n }
@@ -218,6 +230,8 @@ if ($sub eq 'vote') { # dir claim id, vote no, refuted|upheld, high|medium|low, 
     my $conf = $a[4] // ''; my $ev = clean($a[5] // ''); my $counter = clean($a[6] // '');
     my ($c) = grep { $_->[0] eq $cid } @$C or die "no claim $cid\n";
     die "claim $cid is $c->[2], not central: only central claims are voted on\n" unless $c->[2] eq 'central';
+    die "claim $cid is beyond the claim budget: only the claims on the verify list are voted on (research_ctl.sh verify open)\n"
+        unless $ON_LIST{$cid};
     my ($ne, $nc) = (squash($echo), squash($c->[3]));
     my $need = length($nc) < 12 ? length($nc) : 12;
     die "the echo of the claim is too short: copy at least its first words ($need characters once white space is dropped)\n"
@@ -266,17 +280,17 @@ sub tally { # claim id -> (upheld, refuted, verdict); verdict: confirmed | refut
     return ($up, $re, 'unverifiable') if $un >= $AGREE || @v >= $VOTES;
     return ($up, $re, 'open');
 }
-sub verdict_of { # claim row -> the verdict the report and the status see: a supporting or tangential claim is not voted
+sub verdict_of { # claim row -> the verdict the report and the status see: a supporting or tangential claim is not voted,
+    # and neither is a central claim beyond the claim budget (not on the verify list): both are unvetted, a conclusion
+    # that holds the gate open for nothing and is never a finding. Such a claim used to stay "open" for good
     my $c = shift;
-    return 'unvetted' unless $c->[2] eq 'central';
+    return 'unvetted' unless $c->[2] eq 'central' && $ON_LIST{$c->[0]};
     (tally($c->[0]))[2]
 }
 if ($sub eq 'tally') { my ($u, $r, $t) = tally(shift); print "$u $r $t\n"; exit 0 }
-if ($sub eq 'verify_open') { # the claims to verify, best first, at most MAX_CLAIMS: id<TAB>source id<TAB>importance<TAB>claim<TAB>quote<TAB>url
-    my (%fq) = map { $_->[0] => $_->[1] } @$F;
+if ($sub eq 'verify_open') { # the verify list, one line per claim: id<TAB>source id<TAB>importance<TAB>claim<TAB>quote<TAB>url<TAB>quote check
     my (%su) = map { $_->[0] => $_->[1] } @$S;
-    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $QUAL{$fq{$a->[1]} // 4} <=> $QUAL{$fq{$b->[1]} // 4} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
-    print join("\t", $_->[0], $_->[1], $_->[2], $_->[3], $_->[4], $su{$_->[1]} // '', $_->[5] || 'unchecked'), "\n" for @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)];
+    print join("\t", $_->[0], $_->[1], $_->[2], $_->[3], $_->[4], $su{$_->[1]} // '', $_->[5] || 'unchecked'), "\n" for verify_list();
     exit 0;
 }
 sub pool_health { # -> (usable sources with >=1 claim, primary/secondary sources with >=1 checked quote, budget slots left)
@@ -321,7 +335,6 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     my %fetched = map { $_->[0] => 1 } @$F;
     my %n = (open => 0, confirmed => 0, refuted => 0, unverifiable => 0, unvetted => 0);
     $n{ verdict_of($_) }++ for @$C;
-    my $ncentral = scalar(grep { $_->[2] eq 'central' } @$C);
     my ($usable, $auth_ok) = pool_health();
     my $nself = scalar(grep { ($_->[6] // '') eq 'self' } @$V);
     print "profile\t$PROFILE\n";
@@ -336,15 +349,13 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     print "claims\t" . scalar(@$C) . "\n";
     print "self_votes\t" . scalar(grep { ($_->[6] // '') eq 'self' } @$V) . "\n";
     print "quant_central\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C) . "\n";
-    print "to_verify\t" . ($ncentral < $MAX_CLAIMS ? $ncentral : $MAX_CLAIMS) . "\n";
+    print "to_verify\t" . scalar(verify_list()) . "\n";
     print "$_\t" . ($n{$_} // 0) . "\n" for qw(open confirmed refuted unverifiable unvetted);
     exit 0;
 }
 if ($sub eq 'verify_gate') { # exit 0 when every claim on the verify list has a verdict; else exit 3 and one line
     # per unfinished claim: id, votes cast, of VOTES, the claim
-    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
-    @rank = @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)] if @rank;
-    my @open = grep { (tally($_->[0]))[2] eq 'open' } @rank;
+    my @open = grep { (tally($_->[0]))[2] eq 'open' } verify_list();
     exit 0 unless @open;
     for my $c (@open) { # votes cast = every vote on the claim, an unverifiable one included
         my $cid = $c->[0];
@@ -353,13 +364,12 @@ if ($sub eq 'verify_gate') { # exit 0 when every claim on the verify list has a 
     exit 3;
 }
 if ($sub eq 'export') { # the confirmed claims, for another skill to read: claim id, source id, url, quality, quote check,
-    # independence, claim, quote — one TSV row each. Only once the gate has passed (every claim on the list has a verdict).
-    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
-    @rank = @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)] if @rank;
-    if (my $n = scalar(grep { (tally($_->[0]))[2] eq 'open' } @rank)) { print "gate\t$n\n"; exit 3 }
+    # independence, claim, quote — one TSV row each. Only once the gate has passed (every claim on the verify list has a verdict).
+    my @rank = verify_list();
+    if (my $n = grep { (tally($_->[0]))[2] eq 'open' } @rank) { print "gate\t$n\n"; exit 3 }
     my %su = map { $_->[0] => $_->[1] } @$S; my %fq = map { $_->[0] => $_->[1] } @$F;
-    for my $c (@$C) {
-        next unless $c->[2] eq 'central' && (tally($c->[0]))[2] eq 'confirmed';
+    for my $c (@rank) {
+        next unless (tally($c->[0]))[2] eq 'confirmed';
         my @v = grep { $_->[0] eq $c->[0] } @$V; my $ns = scalar(grep { ($_->[6] // '') eq 'self' } @v);
         my $ind = !$ns ? 'independent' : $ns == @v ? 'self' : 'mixed';
         print join("\t", $c->[0], $c->[1], $su{$c->[1]} // '', $fq{$c->[1]} // '', $c->[5] || 'unchecked', $ind, $c->[3], $c->[4]), "\n";
@@ -405,7 +415,10 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
             unless (exists $t{$id}) { push @problem, [$n, "claim $id is not in the ledger"]; next }
             $cited{$id} = 1 if $zone eq 'body' && $t{$id} eq 'confirmed';
             if ($t{$id} eq 'open') { push @problem, [$n, "claim $id has no verdict yet: an open claim is written nowhere in the report"] }
-            elsif ($t{$id} eq 'unvetted') { push @problem, [$n, "claim $id is a supporting claim, not voted: cite it only as 旁证 on a line marked 未核验, outside the appendix"] unless $zone eq 'sources' || ($marked && $zone ne 'appendix') }
+            elsif ($t{$id} eq 'unvetted') { # a supporting claim, or a central one beyond the claim budget: neither was voted
+                my $what = $row{$id}[2] eq 'central' ? 'beyond the claim budget' : 'a supporting claim';
+                push @problem, [$n, "claim $id is $what, not voted: cite it only as 旁证 on a line marked 未核验, outside the appendix"] unless $zone eq 'sources' || ($marked && $zone ne 'appendix');
+            }
             elsif ($t{$id} eq 'refuted' && $zone ne 'appendix') { push @problem, [$n, "claim $id was refuted: it belongs in the appendix of refuted claims only"] }
             elsif ($t{$id} eq 'unverifiable' && $zone eq 'body') { push @problem, [$n, "claim $id is unverifiable (no verifier could check it): it belongs in the limitations, not among the findings"] }
         }
@@ -434,9 +447,7 @@ if ($sub eq 'next_step') { # what a new session does next, from the counts alone
     my %live = map { $_->[0] => 1 } grep { ($_->[6] // 'active') eq 'active' } @$S;
     my %fetched = map { $_->[0] => 1 } @$F;
     my $pending = scalar(grep { $live{$_} && !$fetched{$_} } keys %live);
-    my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
-    @rank = @rank[0 .. ($#rank < $MAX_CLAIMS - 1 ? $#rank : $MAX_CLAIMS - 1)] if @rank;
-    my $open = scalar(grep { (tally($_->[0]))[2] eq 'open' } @rank);
+    my $open = grep { (tally($_->[0]))[2] eq 'open' } verify_list();
     if (!@$A) { print "step\tangles: add " . ($PROFILE eq 'light' ? '2 or 3' : '3 to 6') . " search angles (research_ctl.sh angle add)\n" }
     elsif ($pending) { print "step\tfetch: $pending source(s) not fetched yet (WebFetch, then research_ctl.sh source fetch, then claim add)\n" }
     elsif (!@$C) { print "step\tsearch: no claim yet, search more angles and fetch sources\n" }
