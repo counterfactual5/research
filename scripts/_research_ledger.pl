@@ -15,7 +15,7 @@ my ($B, $A, $S, $F, $C, $V, $P, $PROFILE); # the run a subcommand works on, load
 my %ON_LIST; # claim id => 1 for the claims on the verify list
 my %REL = (high => 0, medium => 1, low => 2);
 my %QUAL = (primary => 0, secondary => 1, blog => 2, forum => 3, unreliable => 4, failed => 4);
-my %IMP = (central => 0, supporting => 1, tangential => 2);
+my %IMP = (central => 0, clause => 1, supporting => 2, tangential => 3);
 
 my $sub = shift or die "usage: _research_ledger.pl <subcommand> …\n";
 
@@ -277,7 +277,7 @@ if ($sub eq 'source_fetch') { # dir id quality [date] -> records the fetch; a fa
 }
 if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
     my ($sid, $claim, $quote, $imp) = map { clean(shift) } 1 .. 4;
-    die "importance must be central, supporting or tangential\n" unless exists $IMP{$imp};
+    die "importance must be central, clause, supporting or tangential\n" unless exists $IMP{$imp};
     my ($s) = grep { $_->[0] eq $sid } @$S or die "no source $sid\n";
     my ($f) = grep { $_->[0] eq $sid } @$F or die "source $sid was not fetched (research_ctl.sh source fetch first)\n";
     die "a source of quality $f->[1] yields no claims\n" if $f->[1] eq 'failed' || $f->[1] eq 'unreliable';
@@ -297,6 +297,12 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
         }
         $check = 'ok'; $sha = Digest::MD5::md5_hex(slurp($page));
     }
+    # a clause is verified by its quote alone (no vote): only a verbatim clause of a primary source whose quote was checked
+    # against the page can count, so the rule is decided here, not left to a later reading of the row
+    die "a clause claim comes from a primary source only (source $sid is $f->[1]): use supporting, or a central claim that is voted on\n"
+        if $imp eq 'clause' && $f->[1] ne 'primary';
+    die "a clause claim needs its quote checked against the page (the quote is \"unchecked\": the page could not be read whole): quote the page, or use supporting\n"
+        if $imp eq 'clause' && $check ne 'ok';
     my $id = sprintf 'c%02d', scalar(@$C) + 1;
     push @$C, [$id, $sid, $imp, $claim, $quote, $check, $sha];
     put("$B/claims.tsv", $C); rekey($B);
@@ -364,7 +370,12 @@ sub tally { # claim id -> (upheld, refuted, verdict); verdict: confirmed | refut
 sub verdict_of { # claim row -> the verdict the report and the status see: a supporting or tangential claim is not voted,
     # and neither is a central claim beyond the claim budget (not on the verify list): both are unvetted, a conclusion
     # that holds the gate open for nothing and is never a finding. Such a claim used to stay "open" for good
+    # A clause (a verbatim clause of a primary source, quote checked against the page) is confirmed by that check alone
     my $c = shift;
+    if ($c->[2] eq 'clause') {
+        my ($q) = map { $_->[1] } grep { $_->[0] eq $c->[1] } @$F;
+        return ($q // '') eq 'primary' && ($c->[5] // '') eq 'ok' ? 'confirmed' : 'unvetted';
+    }
     return 'unvetted' unless $c->[2] eq 'central' && $ON_LIST{$c->[0]};
     (tally($c->[0]))[2]
 }
@@ -462,8 +473,8 @@ if ($sub eq 'export' || $sub eq 'export_refs') { # the confirmed claims, for ano
     my @rank = verify_list();
     if (my $n = grep { (tally($_->[0]))[2] eq 'open' } @rank) { print "gate\t$n\n"; exit 3 }
     my %su = map { $_->[0] => $_->[1] } @$S; my %fq = map { $_->[0] => $_->[1] } @$F;
-    for my $c (@rank) {
-        next unless (tally($c->[0]))[2] eq 'confirmed';
+    for my $c (@rank, grep { $_->[2] eq 'clause' } @$C) {
+        next unless verdict_of($c) eq 'confirmed';
         print join("\t", ($sub eq 'export_refs' ? ($id) : ()), $c->[0], $c->[1], $su{$c->[1]} // '', $fq{$c->[1]} // '', $c->[5] || 'unchecked', independence_of($c->[0]), $c->[3], $c->[4]), "\n";
     }
     exit 0;
@@ -515,7 +526,7 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
             $cited{$id} = 1 if $zone eq 'body' && $t{$id} eq 'confirmed';
             if ($t{$id} eq 'open') { push @problem, [$n, "claim $id has no verdict yet: an open claim is written nowhere in the report"] }
             elsif ($t{$id} eq 'unvetted') { # a supporting claim, or a central one beyond the claim budget: neither was voted
-                my $what = $row{$id}[2] eq 'central' ? 'beyond the claim budget' : 'a supporting claim';
+                my $what = $row{$id}[2] eq 'central' ? 'beyond the claim budget' : $row{$id}[2] eq 'clause' ? 'a clause whose source is not primary or whose quote is unchecked' : 'a supporting claim';
                 push @problem, [$n, "claim $id is $what, not voted: cite it only as 旁证 on a line marked 未核验, outside the appendix"] unless $zone eq 'sources' || ($marked && $zone ne 'appendix');
             }
             elsif ($t{$id} eq 'refuted' && $zone ne 'appendix') { push @problem, [$n, "claim $id was refuted: it belongs in the appendix of refuted claims only"] }

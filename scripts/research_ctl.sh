@@ -14,7 +14,7 @@
 #        research_ctl.sh angle add <dir> "<label>" "<query>" ["<rationale>"]
 #        research_ctl.sh source add <dir> "<url>" "<title>" "<angle>" <high|medium|low>
 #        research_ctl.sh source fetch <dir> <source id> <primary|secondary|blog|forum|unreliable|failed> ["<date>"]
-#        research_ctl.sh claim add <dir> <source id> "<claim>" "<quote>" <central|supporting|tangential>
+#        research_ctl.sh claim add <dir> <source id> "<claim>" "<quote>" <central|clause|supporting|tangential>
 #        research_ctl.sh verify open <dir>            the claims to verify, one task each
 #        research_ctl.sh verify task <dir> <claim id> <1-3>   the verifier's task text for that claim, from references/verify-task.tpl
 #        research_ctl.sh verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"]

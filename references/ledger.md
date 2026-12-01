@@ -48,7 +48,7 @@
 |---|---|
 | 相关度 | `high` `medium` `low` |
 | 质量 | `primary` `secondary` `blog` `forum` `unreliable` `failed` |
-| 重要性 | `central` `supporting` `tangential` |
+| 重要性 | `central` `clause` `supporting` `tangential` |
 | 结论 | `refuted` `upheld` `unverifiable`（只有清单上的 `central` 主张有结论；`supporting` / `tangential` 主张和排在清单之外的 `central` 主张为 `unvetted`，不派票） |
 | 把握 | `high` `medium` `low` |
 
