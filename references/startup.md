@@ -14,7 +14,7 @@ bash <本目录>/scripts/research_ctl.sh init <目录> "<问题原话>"
 
 工具与派发检查：
 - 确认有联网检索或抓取途径：优先用宿主的 WebSearch / WebFetch；若 WebFetch 因本地代理假 IP（如 `198.18.x.x`）报拦截或宿主缺少搜索工具，但环境能跑只读 `curl` 访问外网，可以继续（详见 [gather.md](gather.md) 与 [verify.md](verify.md) 的只读终端兜底）。完全没有联网能力时打印 `HUMAN STOP: 本环境没有联网检索工具，research 无法进行` 并结束，不降级成凭记忆作答。
-- 先试派 1 个 scout 探路再并行：核对它真能联网检索（返回的是带 URL 的结果，不是 `NONE` 或空）。探路失败时不要把同样的派发并行重撞 3–4 次（派发失败规则：同类失败不重撞），搜索、抓取直接由驱动者按同一份 task 模板自己做，账本照写；核验同理，但每一票都要带 `RESEARCH_VOTER=self`，见 [verify.md](verify.md#核验失败)。
+- **不单独派探路 scout**：第一轮 Stage 1 的第一个 scout 就是探路。它交回带 URL 的结果即证明能联网，接着并行；交回 `NONE`、空或报拦截时，不要把同样的派发并行重撞 3–4 次（派发失败规则：同类失败不重撞），搜索、抓取直接由驱动者按同一份 task 模板自己做，账本照写；核验同理，但每一票都要带 `RESEARCH_VOTER=self`，见 [verify.md](verify.md#核验失败)。`references/envs/<宿主>.md` 已记录的联网方式（如 WebFetch 被代理拦、改用 `curl`）直接照用、不重测；笔记里没有时，首个 scout 的结果就是实测，结论按 `宿主派发` 的规则补记进该笔记。联网状态会随网络变化，笔记只记方式，不保证可用，仍以 scout 的真实结果为准。
 - 派发角色按宿主环境定（如 VS Code 用 `general-purpose` 加只读 constraints，不要传不支持的 `research` 角色或未授权的 `model`；遇 `400 model not supported` 改用通用角色并去掉 `model` 参数）。
 
 ## 取默认与假设

@@ -272,6 +272,7 @@ verify)
     [[ "${sv:-0}" -gt 0 ]] && echo "NOTE: $sv vote(s) were cast by the driver itself (RESEARCH_VOTER=self): the report's limitations must say verification was not independent"
     [[ "$(led_run stats "$dir" | awk -F'\t' '$1 == "confirmed" { print $2 }')" -gt 0 ]] \
         || echo "NOTE: no claim survived; the run is inconclusive and the report says so"
+    led_run pool_note "$dir" | grep -E '^no (central|confirmed) claim carries a number' | sed 's/^/NOTE: /' || true
     if [[ "$(led_run stats "$dir" | awk -F'\t' '$1 == "profile" { print $2 }')" == light ]]; then
         say_next "bash $(sq "$here/research_ctl.sh") export-refs $(sq "$dir") — a light run needs no report: this hands the confirmed claims on (write a report only to show the research to a person)"
     else

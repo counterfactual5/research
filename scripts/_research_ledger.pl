@@ -415,6 +415,8 @@ if ($sub eq 'pool_note') {
     my $conf = grep { verdict_of($_) eq 'confirmed' } @$C;
     my $quant = grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C;
     print "no central claim carries a number with a unit (quant_central=0): a checkpoint for one more search for a measured figure, or say so in the limitations\n" if $conf >= 1 && $quant == 0;
+    my $quant_conf = grep { $_->[2] eq 'central' && has_quant($_->[3]) && verdict_of($_) eq 'confirmed' } @$C;
+    print "no confirmed claim carries a number with a unit (quant_confirmed=0; $quant central claim(s) with one did not survive verification): the figures are unverified, so a checkpoint for a measured figure from another source, or say so in the limitations\n" if $conf >= 1 && $quant >= 1 && $quant_conf == 0;
     exit 0;
 }
 if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
@@ -437,6 +439,7 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     print "claims\t" . scalar(@$C) . "\n";
     print "self_votes\t" . scalar(grep { ($_->[6] // '') eq 'self' } @$V) . "\n";
     print "quant_central\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C) . "\n";
+    print "quant_confirmed\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) && verdict_of($_) eq 'confirmed' } @$C) . "\n";
     my @tv = verify_list(); # a list in scalar context would be its last element
     print "to_verify\t" . scalar(@tv) . "\n";
     print "$_\t" . ($n{$_} // 0) . "\n" for qw(open confirmed refuted unverifiable unvetted);
