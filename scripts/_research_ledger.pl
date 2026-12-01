@@ -5,10 +5,14 @@
 #   (the other subcommands are appended below, one block each)
 use strict; use warnings;
 use Digest::MD5;
+use Digest::SHA;
+use File::Temp ();
 use Cwd ();
 use Encode ();
 
-my $VOTES = 3; my $KILL = 2; my $AGREE = 2; my $MAX_FETCH = 15; my $MAX_CLAIMS = 25;
+my $VOTES = 3; my $KILL = 2; my $AGREE = 2; my $MAX_FETCH = 15; my $MAX_CLAIMS = 25; my $MAX_ANGLES = 6;
+my ($B, $A, $S, $F, $C, $V, $P, $PROFILE); # the run a subcommand works on, loaded by load_ledger
+my %ON_LIST; # claim id => 1 for the claims on the verify list
 my %REL = (high => 0, medium => 1, low => 2);
 my %QUAL = (primary => 0, secondary => 1, blog => 2, forum => 3, unreliable => 4, failed => 4);
 my %IMP = (central => 0, supporting => 1, tangential => 2);
@@ -22,7 +26,10 @@ sub norm_url { # stdin: one URL per line -> each one's dedup key
 }
 norm_url() if $sub eq 'norm_url';
 
-# ---- the ledger: TSV files under <dir>/docs/.local/research/, sealed by a digest of all their rows
+# ---- the ledger: TSV files under <dir>/docs/.local/research/, sealed by a digest of all their rows. A run started since
+# run ids exist carries one (run.id) and seals its question with it (seal 'v2:<sha256>'); a run from before that keeps the
+# seal it was given (a bare md5 of the six TSV files) and has no id: it is read, written and archived as before, only
+# nothing outside it can point at one of its claims once another run has taken its place
 my @FILES = qw(angles.tsv sources.tsv fetch.tsv claims.tsv votes.tsv profile.tsv);
 sub base { my $d = shift; "$d/docs/.local/research" }
 sub rows { # file -> [ [fields], … ]; a missing file is an empty ledger
@@ -38,64 +45,132 @@ sub put { # file, rows -> rewritten whole (append-only in spirit: the caller pas
     print $h join("\t", @$_), "\n" for @$r;
     close $h;
 }
-sub digest { # dir -> sha of every ledger row in file order
-    my $d = shift; my $m = Digest::MD5->new;
-    for my $f (@FILES) {
-        my $p = base($d) . "/$f";
-        open my $h, '<', $p or next;
+my @SEALED = (@FILES, 'run.id', 'question.txt');
+sub digest { # ledger path, seal version (1 | 2) -> what its files add up to; '' when a file the version seals is missing
+    my ($b, $v) = @_;
+    my $m = $v == 2 ? Digest::SHA->new(256) : Digest::MD5->new;
+    my @list = $v == 2 ? @SEALED : @FILES;
+    for my $f (@list) {
+        open my $h, '<', "$b/$f" or do { return '' if $v == 2; next };
         $m->add("[$f]");
-        while (my $l = <$h>) { $m->add($l) }
+        if ($v == 2) { binmode $h; my $t = do { local $/; <$h> // '' }; $m->add(length($t) . ':', $t) }
+        else { while (my $l = <$h>) { $m->add($l) } }
         close $h;
     }
-    $m->hexdigest
+    ($v == 2 ? 'v2:' : '') . $m->hexdigest
 }
-sub key_of { # dir -> the recorded seal, or ''
-    my $d = shift;
-    open my $h, '<', base($d) . '/.key' or return '';
+sub key_of { # ledger path -> the seal recorded in it, or ''
+    my $b = shift;
+    open my $h, '<', "$b/.key" or return '';
     chomp(my $k = <$h> // ''); close $h; $k
 }
-sub rekey { # dir -> records the seal of the ledger as it is now
-    my $d = shift;
-    open my $h, '>', base($d) . '/.key' or die "cannot write the seal: $!\n";
-    print $h digest($d), "\n"; close $h;
+sub run_id { # ledger path -> its id, '' for a run without one; the seal says whether the file may be trusted
+    my $t = slurp("$_[0]/run.id");
+    $t =~ /\A(r[0-9a-f]{16})\n\z/ ? $1 : ''
+}
+sub new_run_id { # backup directory -> an id no archived run there carries (16 hex digits)
+    my $backup = shift; my $id;
+    for (1 .. 20) {
+        my $buf = '';
+        if (open my $u, '<:raw', '/dev/urandom') { read($u, $buf, 8); close $u }
+        $id = 'r' . unpack('H*', substr(Digest::SHA::sha256($buf . time() . $$ . rand()), 0, 8));
+        return $id unless -e "$backup/research-$id" || -l "$backup/research-$id";
+    }
+    die "cannot allocate a research run id\n";
+}
+sub seal_status { # ledger path -> ok | tamper | none
+    my $b = shift; my $k = key_of($b);
+    return 'none' if $k eq '';
+    my $v = $k =~ /\Av2:[0-9a-f]{64}\z/ ? 2 : $k =~ /\A[0-9a-f]{32}\z/ ? 1 : 0;
+    return 'tamper' unless $v == 2 ? run_id($b) : $v == 1 && !-e "$b/run.id";
+    $k eq digest($b, $v) ? 'ok' : 'tamper'
+}
+sub rekey { # ledger path [, seal version] -> the seal of the files as they are now; a ledger keeps the version it was sealed in
+    my ($b, $v) = @_;
+    $v //= key_of($b) =~ /\Av2:/ ? 2 : 1;
+    my $key = digest($b, $v);
+    die "cannot seal an incomplete research ledger\n" unless length $key;
+    my ($h, $tmp) = File::Temp::tempfile('.key-XXXX', DIR => $b, UNLINK => 1);
+    print {$h} "$key\n" or die "cannot write the seal: $!\n";
+    close $h or die "cannot close the seal: $!\n";
+    rename $tmp, "$b/.key" or die "cannot publish the seal: $!\n";
 }
 
-if ($sub eq 'seal') { # -> ok | tamper | none
-    my $d = shift; my $k = key_of($d);
-    if ($k eq '') { print "none\n" } elsif ($k eq digest($d)) { print "ok\n" } else { print "tamper\n" }
-    exit 0;
+if ($sub eq 'seal') { # dir -> ok | tamper | none
+    my $d = shift; print seal_status(base($d)), "\n"; exit 0;
 }
-if ($sub eq 'init') { # a second run in the same directory is refused: one question at a time
-    my $d = shift; my $prof = shift // 'standard'; my $b = base($d);
+if ($sub eq 'run') { # dir -> the id of the run active in it, 'legacy' for one from before the ids; exit 3 none, 4 tamper
+    my $b = base(shift); my $st = seal_status($b);
+    if ($st eq 'ok') { print(run_id($b) || 'legacy', "\n"); exit 0 }
+    print "$st\n"; exit($st eq 'none' ? 3 : 4);
+}
+if ($sub eq 'init') { # dir profile question -> starts one run; a second run in the same directory is refused
+    my ($d, $prof, $question) = (shift, shift // 'standard', shift);
     die "the profile must be standard or light\n" unless $prof =~ /^(?:standard|light)$/;
-    if (key_of($d) ne '') { print "exists\n"; exit 0 }
+    die "init needs the question\n" unless defined $question && $question =~ /\S/;
+    my $b = base($d);
+    if (key_of($b) ne '') { print "exists\n"; exit 0 }
     if (-d $b) { # a research directory without its seal: it is used again only while it holds nothing (an init that was
         # interrupted before the seal was written). With ledger rows in it, this script did not seal it or its .key was
         # removed by hand: nothing in it is overwritten, least of all by a fresh run that would make it trusted again
         # (profile.tsv is init's own file, so a light run interrupted mid-init still starts over)
-        my @left = grep { -s "$b/$_" } (grep { $_ ne 'profile.tsv' } @FILES), 'question.txt';
+        my @left = grep { -s "$b/$_" } (grep { $_ ne 'profile.tsv' } @FILES), 'question.txt', 'run.id';
         die "there is a research directory without its seal in $b, and it holds a ledger (" . join(' ', @left) . "): "
             . "research_ctl.sh did not write it that way, or its .key was removed. Nothing in it is overwritten; "
             . "move it away by hand to start a new run here\n" if @left;
     }
-    require File::Path;
-    File::Path::make_path($b); # makes what is missing and dies when it cannot; on a directory that is already there it returns 0
+    my $id = new_run_id("$d/docs/.local/backup");
+    my $active = $b;
+    $b = File::Temp::tempdir('.research-init-XXXXXX', DIR => "$d/docs/.local", CLEANUP => 1);
     for (@FILES) { open my $h, '>', "$b/$_" or die "cannot write $b/$_: $!\n"; close $h }
     put("$b/profile.tsv", [[$prof]]) if $prof ne 'standard'; # standard is the empty file: a ledger without one is standard too
-    rekey($d);
-    print "started\n"; exit 0;
+    open my $r, '>', "$b/run.id" or die "cannot write $b/run.id: $!\n"; print {$r} "$id\n"; close $r;
+    open my $q, '>', "$b/question.txt" or die "cannot write $b/question.txt: $!\n"; print {$q} "$question\n"; close $q;
+    rekey($b, 2); # the question and the id are the run's from its first moment on: sealed before anything else is written
+    rename $b, $active or die "cannot publish the new research ledger: $!\n";
+    print "started $id\n"; exit 0;
+}
+if ($sub eq 'lookup') { # dir run-id claim-id -> one line about that claim of that run, the run active or archived: the row
+    # export gives it, its run id first, once that ledger is sealed, its verify gate has passed and the claim is confirmed;
+    # else one word for research_ctl.sh to say: none | ambiguous | tamper | gate | noclaim | unconfirmed< TAB verdict >
+    my ($d, $rid, $cid) = (shift, shift, shift);
+    die "usage: _research_ledger.pl lookup <dir> <run id> <claim id>\n"
+        unless defined $cid && $rid =~ /\Ar[0-9a-f]{16}\z/ && $cid =~ /\Ac\d{2,}\z/;
+    my $archived = "$d/docs/.local/backup/research-$rid";
+    my @found = grep { run_id($_) eq $rid } (base($d));
+    push @found, $archived if -e $archived || -l $archived;
+    if (!@found) { print "none\n"; exit 0 }
+    if (@found > 1) { print "ambiguous\n"; exit 0 }
+    my $b = $found[0]; my $st = seal_status($b);
+    if ($st ne 'ok' || run_id($b) ne $rid) { print "tamper\n"; exit 0 }
+    load_ledger($b);
+    if (my $n = grep { (tally($_->[0]))[2] eq 'open' } verify_list()) { print "gate\t$n\n"; exit 0 }
+    my ($c) = grep { $_->[0] eq $cid } @$C;
+    if (!$c) { print "noclaim\n"; exit 0 }
+    my $verdict = verdict_of($c);
+    if ($verdict ne 'confirmed') { print "unconfirmed\t$verdict\n"; exit 0 }
+    my %su = map { $_->[0] => $_->[1] } @$S; my %fq = map { $_->[0] => $_->[1] } @$F;
+    print join("\t", $rid, $c->[0], $c->[1], $su{$c->[1]} // '', $fq{$c->[1]} // '', $c->[5] || 'unchecked',
+        independence_of($c->[0]), $c->[3], $c->[4]), "\n";
+    exit 0;
 }
 # ---- every subcommand below reads the run: no run, or a ledger edited by hand, stops here
 my $dir = shift or die "no directory\n";
-my $k0 = key_of($dir);
-die "no research run in $dir (research_ctl.sh init first)\n" if $k0 eq '';
-die "LEDGER TAMPER: the ledger of $dir was edited by hand\n" if $k0 ne digest($dir);
-my $B = base($dir);
-my ($A, $S, $F, $C, $V, $P) = map { rows("$B/$_") } @FILES;
-# the profile is part of the sealed ledger: light is a smaller run (fewer angles, sources and voted claims), the same rules
-my $PROFILE = @$P ? $P->[0][0] : 'standard';
-my $MAX_ANGLES = 6;
-if ($PROFILE eq 'light') { $MAX_FETCH = 6; $MAX_CLAIMS = 6; $MAX_ANGLES = 3 }
+my $st = seal_status(base($dir));
+die "no research run in $dir (research_ctl.sh init first)\n" if $st eq 'none';
+die "LEDGER TAMPER: the ledger of $dir was edited by hand\n" if $st ne 'ok';
+load_ledger(base($dir));
+
+sub load_ledger { # ledger path (its seal has just been checked) -> the rows and the budget of that run, in the globals
+    my $b = shift;
+    $B = $b;
+    ($A, $S, $F, $C, $V, $P) = map { rows("$B/$_") } @FILES;
+    # the profile is part of the sealed ledger: light is a smaller run (fewer angles, sources and voted claims), the same rules
+    $PROFILE = @$P ? $P->[0][0] : 'standard';
+    ($MAX_FETCH, $MAX_CLAIMS, $MAX_ANGLES) = (15, 25, 6);
+    if ($PROFILE eq 'light') { $MAX_FETCH = 6; $MAX_CLAIMS = 6; $MAX_ANGLES = 3 }
+    %ON_LIST = map { $_->[0] => 1 } verify_list();
+}
 
 # the verify list: the central claims that are verified, best first — importance, then the quality of their source, then
 # the id — at most MAX_CLAIMS. One list answers every question about it (verify open, verify task, the gate, export,
@@ -107,7 +182,6 @@ sub verify_list {
     my @rank = sort { $IMP{$a->[2]} <=> $IMP{$b->[2]} || $QUAL{$fq{$a->[1]} // 4} <=> $QUAL{$fq{$b->[1]} // 4} || $a->[0] cmp $b->[0] } grep { $_->[2] eq 'central' } @$C;
     @rank > $MAX_CLAIMS ? @rank[0 .. $MAX_CLAIMS - 1] : @rank
 }
-my %ON_LIST = map { $_->[0] => 1 } verify_list();
 
 sub next_id { # rows, prefix -> one above the highest id ever given: a dropped row keeps its number, none is reused
     my ($r, $p) = @_; my $n = 0;
@@ -151,7 +225,7 @@ if ($sub eq 'angle_add') { # dir label query rationale -> the id
     my ($label, $query, $why) = map { clean(shift) } 1 .. 3;
     my $id = sprintf 'a%02d', scalar(@$A) + 1;
     push @$A, [$id, $label, $query, $why // ''];
-    put("$B/angles.tsv", $A); rekey($dir);
+    put("$B/angles.tsv", $A); rekey($B);
     print "$id\n"; exit 0;
 }
 if ($sub eq 'source_take') { # dir url title angle relevance -> taken <id> | dupe <id> | budget <dropped id>
@@ -175,7 +249,7 @@ if ($sub eq 'source_take') { # dir url title angle relevance -> taken <id> | dup
         else { print "budget -\n"; exit 0 }
     }
     push @$S, [$id, $url, $key, $title, $angle, $rel, 'active'];
-    put("$B/sources.tsv", $S); rekey($dir);
+    put("$B/sources.tsv", $S); rekey($B);
     print "taken $id\n"; exit 0;
 }
 sub norm_one { # url -> its dedup key: scheme-independent, host without www. and port, path without a trailing slash,
@@ -198,7 +272,7 @@ if ($sub eq 'source_fetch') { # dir id quality [date] -> records the fetch; a fa
     if (defined $ceil && $QUAL{$q} < $QUAL{$ceil}) { $note = " (the scout said $q; the host rule caps it at $ceil)"; $q = $ceil }
     @$F = grep { $_->[0] ne $id } @$F;
     push @$F, [$id, $q, clean($date)];
-    put("$B/fetch.tsv", $F); rekey($dir);
+    put("$B/fetch.tsv", $F); rekey($B);
     print "fetched $id $q$note\n"; exit 0;
 }
 if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
@@ -225,7 +299,7 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
     }
     my $id = sprintf 'c%02d', scalar(@$C) + 1;
     push @$C, [$id, $sid, $imp, $claim, $quote, $check, $sha];
-    put("$B/claims.tsv", $C); rekey($dir);
+    put("$B/claims.tsv", $C); rekey($B);
     print "$id $check\n"; exit 0;
 }
 if ($sub eq 'vote') { # dir claim id, vote no, refuted|upheld, high|medium|low, evidence [counter source] -> recorded
@@ -254,7 +328,7 @@ if ($sub eq 'vote') { # dir claim id, vote no, refuted|upheld, high|medium|low, 
     # column is a disclosure, not a gate: stats and the report check name such votes so the report has to say so
     my $voter = ($ENV{RESEARCH_VOTER} // '') eq 'self' ? 'self' : '';
     push @$V, [$cid, $no, $verdict, $conf, $ev, $counter, ($voter ? ($voter) : ())]; # an ordinary vote keeps its six columns
-    put("$B/votes.tsv", $V); rekey($dir);
+    put("$B/votes.tsv", $V); rekey($B);
     print "recorded $cid vote $no $verdict $conf" . ($voter ? ' (self-cast)' : '') . "\n"; exit 0;
 }
 sub host_ceiling { # source key (host/path) -> the worst quality its host allows, or undef: user-generated hosts are no primary
@@ -293,6 +367,11 @@ sub verdict_of { # claim row -> the verdict the report and the status see: a sup
     my $c = shift;
     return 'unvetted' unless $c->[2] eq 'central' && $ON_LIST{$c->[0]};
     (tally($c->[0]))[2]
+}
+sub independence_of { # claim id -> independent | self | mixed: who cast its votes (a disclosure, not a gate)
+    my $cid = shift;
+    my @v = grep { $_->[0] eq $cid } @$V; my $ns = scalar(grep { ($_->[6] // '') eq 'self' } @v);
+    !$ns ? 'independent' : $ns == @v ? 'self' : 'mixed'
 }
 if ($sub eq 'tally') { my ($u, $r, $t) = tally(shift); print "$u $r $t\n"; exit 0 }
 if ($sub eq 'verify_open') { # the verify list, one line per claim: id<TAB>source id<TAB>importance<TAB>claim<TAB>quote<TAB>url<TAB>quote check
@@ -344,6 +423,7 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     $n{ verdict_of($_) }++ for @$C;
     my ($usable, $auth_ok) = pool_health();
     my $nself = scalar(grep { ($_->[6] // '') eq 'self' } @$V);
+    print "run\t" . (run_id($B) || 'legacy') . "\n";
     print "profile\t$PROFILE\n";
     print "independence\t" . (!@$V || !$nself ? 'independent' : $nself == @$V ? 'self' : 'mixed') . "\n";
     print "angles\t" . scalar(@$A) . "\n";
@@ -370,16 +450,16 @@ if ($sub eq 'verify_gate') { # exit 0 when every claim on the verify list has a 
     }
     exit 3;
 }
-if ($sub eq 'export') { # the confirmed claims, for another skill to read: claim id, source id, url, quality, quote check,
+if ($sub eq 'export' || $sub eq 'export_refs') { # the confirmed claims, for another skill to read: claim id, source id, url, quality, quote check,
     # independence, claim, quote — one TSV row each. Only once the gate has passed (every claim on the verify list has a verdict).
+    my $id = run_id($B);
+    exit 0 if $sub eq 'export_refs' && !$id;
     my @rank = verify_list();
     if (my $n = grep { (tally($_->[0]))[2] eq 'open' } @rank) { print "gate\t$n\n"; exit 3 }
     my %su = map { $_->[0] => $_->[1] } @$S; my %fq = map { $_->[0] => $_->[1] } @$F;
     for my $c (@rank) {
         next unless (tally($c->[0]))[2] eq 'confirmed';
-        my @v = grep { $_->[0] eq $c->[0] } @$V; my $ns = scalar(grep { ($_->[6] // '') eq 'self' } @v);
-        my $ind = !$ns ? 'independent' : $ns == @v ? 'self' : 'mixed';
-        print join("\t", $c->[0], $c->[1], $su{$c->[1]} // '', $fq{$c->[1]} // '', $c->[5] || 'unchecked', $ind, $c->[3], $c->[4]), "\n";
+        print join("\t", ($sub eq 'export_refs' ? ($id) : ()), $c->[0], $c->[1], $su{$c->[1]} // '', $fq{$c->[1]} // '', $c->[5] || 'unchecked', independence_of($c->[0]), $c->[3], $c->[4]), "\n";
     }
     exit 0;
 }

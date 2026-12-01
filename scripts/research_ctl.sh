@@ -21,8 +21,14 @@
 #        research_ctl.sh verify done <dir>            the gate: every claim on the list has a verdict
 #        research_ctl.sh report check <dir> <report file>   the report names only what the ledger lets it name
 #        research_ctl.sh export <dir>                 the confirmed claims as TSV for another skill (exit 3 until the gate has passed)
-#        research_ctl.sh archive <dir>                move a run of an intact ledger to docs/.local/backup/research-<time>/, so the directory can start a new question
+#        research_ctl.sh export-refs <dir>            the same rows with the active run id prefixed
+#        research_ctl.sh run <dir>                    the id of the run active in the directory ('legacy' for one from before the ids)
+#        research_ctl.sh lookup <dir> <run id>/<claim id>   that claim of that run, the run active or archived: exit 0 and its row
+#                                                     (the run id first) once that ledger is sealed, its gate passed, the claim confirmed
+#        research_ctl.sh archive <dir>                move a run of an intact ledger to docs/.local/backup/research-<run id>/, so the directory can start a new question
 #        research_ctl.sh status <dir> | resume <dir>
+# A reference from outside is 'research <run id>/c<nn>': claim ids start again in every run, so a bare c<nn> names nothing
+# that lasts, and an archived run stays readable by its id (lookup reads docs/.local/backup/research-<run id>/ as well).
 # env:  RESEARCH_NO_FETCH=1 skips the page check (every quote stays "unchecked"); RESEARCH_FETCH_CMD=<cmd> replaces
 #       curl: it is called as <cmd> <url> <outfile> and prints the HTTP status (a retry after 403/406 adds a 3rd arg: alt).
 # exit: 0 ok | 1 refused | 2 usage | 3 gate not met | 12 LEDGER TAMPER. bash 3.2, BSD tools, perl; no jq.
@@ -37,7 +43,7 @@ r_lib="$(cd "$here/../../lib/scripts" 2>/dev/null && pwd -P)"
 [[ -f "$r_lib/_next.sh" ]] || r_lib="${RESEARCH_SHARED_DIR:-}"
 [[ -n "$r_lib" && -f "$r_lib/_env.sh" ]] && . "$r_lib/_env.sh"
 if [[ -n "$r_lib" && -f "$r_lib/_next.sh" ]]; then . "$r_lib/_next.sh"; fi
-usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | status <dir> | resume <dir>'
+usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
 [[ -f "$led" ]] || { echo "error: $led not found next to research_ctl.sh" >&2; exit 2; }
 [[ $# -ge 1 ]] || die_usage
@@ -48,7 +54,8 @@ sub2="${1:-}" # the second word of a two-word subcommand (angle add, source fetc
 n_min=1; n_max=1
 case "$sub" in
     init) sub2=""; n_min=2; n_max=3 ;;
-    export|archive) sub2="" ;;
+    export|export-refs|archive|run) sub2="" ;;
+    lookup) sub2=""; n_min=2; n_max=2 ;;
     angle) [[ "$sub2" == add ]] || die_usage; shift; n_min=3; n_max=4 ;;
     source)
         case "$sub2" in
@@ -72,28 +79,34 @@ esac
 dir="$(cd "$1" 2>/dev/null && pwd -P)" || { echo "error: directory '$1' not found" >&2; exit 2; }
 shift
 for a in "$@"; do [[ -n "${a// }" ]] || die_usage; done # no blank argument where a value is required
+tab=$'\t'
+rid=""; cid=""
+if [[ "$sub" == lookup ]]; then # <run id>/<claim id>: the reference other skills write after 'research'
+    [[ "$1" =~ ^(r[0-9a-f]{16})/(c[0-9]{2,})$ ]] || die_usage
+    rid="${BASH_REMATCH[1]}"; cid="${BASH_REMATCH[2]}"
+fi
 
 base="$dir/docs/.local/research"
+lock="$dir/docs/.local/.research.lock"
 led_run() { perl "$led" "$@"; } # the ledger script; its die() lines end on stderr with exit 255
 q_file="$base/question.txt"
-lock_take() { # one writer at a time: the ledger files are rewritten whole, so two writes at once would lose a row.
-    # mkdir is atomic; a writer holds the lock for milliseconds, so one that is still there after 10 s is a crashed run.
-    # The ledger directory is there: every caller has passed seal_check. Were it missing, mkdir below would fail forever
-    # and this would wait forever, so that case is refused here too, never waited for
-    [[ -d "$base" ]] || { echo "error: no research ledger in $base (research_ctl.sh init <dir> \"<question>\" starts one)" >&2; exit 12; }
-    local i=0
-    until mkdir "$base/.lock" 2>/dev/null; do
-        i=$((i + 1))
-        if [[ $i -ge 100 ]]; then rmdir "$base/.lock" 2>/dev/null; i=0; fi
-        sleep 0.1
-    done
+# ---- one lock for the whole life of a ledger: <dir>/docs/.local/.research.lock, next to the ledger and not inside it
+# (archive moves the ledger, never the lock). It is an flock held through fd 9 for the rest of this process and dropped by
+# the kernel however the process ends, so a killed one leaves nothing behind. Under it a subcommand runs whole: init's
+# look-then-start, the seal check before a read or a write, the writes themselves, archive. A second research_ctl.sh on
+# the same directory waits for the first (at most 120 s) and never interleaves with it. claim add holds the lock while its
+# page is fetched (at most two requests of 25 s): the claims of one ledger are added one at a time, ledgers of other
+# directories do not wait for one another
+lock_take() { # -> the lock is held (fd 9); stops with BUSY, exit 1, when it could not be had in time
+    mkdir -p "${lock%/*}" && exec 9>>"$lock" || exit 2
+    perl -e 'use Fcntl qw(:flock); open(my $f, ">>&=", 9) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($f, LOCK_EX) or exit 1' && return 0
+    exec 9>&-
+    echo "BUSY: another research_ctl.sh still holds the ledger of $dir (docs/.local/.research.lock); nothing was read or written — run the same command again" >&2
+    exit 1
 }
 run_led() { # ledger args... -> 0 and the output in $OUT, or 1 and the ledger's reason in $OUT (the caller exits)
-    local w=0 rc
-    case "$1" in angle_add|source_take|source_fetch|claim_add|vote) w=1 ;; esac
-    [[ $w -eq 1 ]] && lock_take
+    local rc
     OUT="$(led_run "$@" 2>&1)"; rc=$?
-    [[ $w -eq 1 ]] && rmdir "$base/.lock" 2>/dev/null
     [[ $rc -eq 0 ]] || { OUT="$(printf '%s\n' "$OUT" | sed 's/ at .*line [0-9]*.*$//')"; return 1; }
     return 0
 }
@@ -137,27 +150,29 @@ seal_check() { # before any read of the ledger: stops (exit 12) when there is no
     [[ "$s" == ok ]] || ledger_broken "$s"
 }
 
-# ---- every subcommand but init reads the run, so each one checks the seal first: with no run here, or on a ledger
-# edited by hand, it stops with exit 12 (ledger_broken says why, once). Before a write this comes before the lock:
-# lock_take waits for the ledger directory, and in one that is not there it would wait forever; and a write into a
-# hand-edited ledger then stops the way a read does, not as an ordinary refusal (exit 1), which is how the ledger's
-# own check would report it
-[[ "$sub" == init ]] || seal_check
+# Check the seal under the same guard as the read, write or archive.
+if [[ "$sub" != init && ! -d "$dir/docs/.local" ]]; then
+    if [[ "$sub" == lookup ]]; then echo "NO RUN: no research run $rid in $dir, active or archived"; exit 1; fi
+    ledger_broken none
+fi
+lock_take
+case "$sub" in init|lookup) ;; *) seal_check ;; esac
 
 # ---- one case for every subcommand: the ledger decides, this prints what it decided
 case "$sub" in
 init)
     prof="${2:-standard}"
     [[ "$prof" == standard || "$prof" == light ]] || { echo "error: the profile is standard or light" >&2; exit 2; }
-    # the ledger's own reason travels with its exit status (die ends on stderr): it is said once, after "cannot start"
-    out="$(led_run init "$dir" "$prof" 2>&1)" || { echo "error: cannot start the ledger: $(printf '%s\n' "$out" | sed 's/ at .*line [0-9]*.*$//')" >&2; exit 2; }
+    # the ledger's own reason travels with its exit status (die ends on stderr): it is said once, after "cannot start".
+    # The question goes in with the first files and is sealed with them: from then on it is the run's
+    out="$(led_run init "$dir" "$prof" "$1" 2>&1)" || { echo "error: cannot start the ledger: $(printf '%s\n' "$out" | sed 's/ at .*line [0-9]*.*$//')" >&2; exit 2; }
     if [[ "$out" == exists ]]; then
         echo "REFUSED: a research run already exists in $base (one question per directory; its question: $(head -c 200 "$q_file" 2>/dev/null))"
         say_next "bash $(sq "$here/research_ctl.sh") resume $(sq "$dir") — to go on with that run; for a new question use another directory"
         exit 1
     fi
-    printf '%s\n' "$1" > "$q_file"
-    printf 'started: %s\nquestion: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" | head -c 600
+    # the run id is what other skills name this run's claims by (research <run id>/c<nn>): said first, never cut off
+    printf 'started: %s\nrun id: %s\nquestion: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${out#started }" "$1" | head -c 600
     if [[ "$prof" == light ]]; then
         echo "budget (light): 2-3 angles | 6 sources fetched (a high-relevance result may displace a lower one) | up to 6 central claims verified | 2 votes decide when they agree, 3rd on a split (2 refutations kill it)"
         say_next "bash $(sq "$here/research_ctl.sh") angle add $(sq "$dir") '<label>' '<search query>' — once per search angle, 2 or 3 of them"
@@ -274,8 +289,8 @@ report)
     fi
     echo "REPORT OK: cites $(printf '%s\n' "$out" | awk -F'\t' '$1 == "cited" { print $2 }') confirmed claim(s); every claim id and every number with a unit is the ledger's"
     exit 0 ;;
-export)
-    out="$(led_run export "$dir")"; rc=$?
+export|export-refs)
+    out="$(led_run "${sub//-/_}" "$dir")"; rc=$?
     if [[ $rc -eq 3 ]]; then
         echo "VERIFY GATE: $(printf '%s' "$out" | cut -f2) claim(s) on the verify list lack a verdict: nothing is exported until research_ctl.sh verify done passes" >&2
         exit 3
@@ -283,8 +298,36 @@ export)
     [[ $rc -eq 0 ]] || ledger_broken error
     [[ -z "$out" ]] || printf '%s\n' "$out"
     exit 0 ;;
+run)
+    out="$(led_run run "$dir" 2>&1)"; rc=$?
+    case $rc in 0) printf '%s\n' "$out"; exit 0 ;; 3) ledger_broken none ;; 4) ledger_broken tamper ;; esac
+    echo "error: ${out%% at *}" >&2; exit 2 ;;
+lookup)
+    # what another skill asks about 'research <run id>/c<nn>': exit 0 and the claim's row (its run id first) when the run's
+    # ledger, active or archived, is sealed, its verify gate has passed and the claim is confirmed; else why not
+    out="$(led_run lookup "$dir" "$rid" "$cid" 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] || { echo "error: $(printf '%s\n' "$out" | sed 's/ at .*line [0-9]*.*$//')" >&2; exit 2; }
+    case "$out" in
+        "$rid$tab"*) printf '%s\n' "$out" ;; # run id, claim id, source id, url, quality, quote check, independence, claim, quote
+        "gate$tab"*) echo "VERIFY GATE: ${out#gate$tab} claim(s) on the verify list of run $rid still lack a verdict: nothing of that run counts yet (research_ctl.sh verify done <dir>)"; exit 3 ;;
+        none) echo "NO RUN: no research run $rid in $dir, active or archived"; exit 1 ;;
+        ambiguous) echo "AMBIGUOUS: run $rid is both the active ledger of $dir and an archived one (docs/.local/backup/research-$rid); move one away by hand"; exit 1 ;;
+        tamper) echo "LEDGER TAMPER: the ledger of run $rid in $dir was edited by hand; nothing in it can be trusted" >&2
+                say_human_stop "the ledger of research run $rid in $dir was edited by hand; do not repair it, start a new run in another directory"; exit 12 ;;
+        noclaim) echo "NO CLAIM: $cid is not a claim of run $rid"; exit 1 ;;
+        "unconfirmed$tab"*) echo "NOT CONFIRMED: $cid of run $rid is ${out#unconfirmed$tab}"; exit 1 ;;
+        *) echo "error: the ledger answered '$out'" >&2; exit 2 ;;
+    esac
+    exit 0 ;;
 archive)
-    dest="$dir/docs/.local/backup/research-$(date -u +%Y%m%dT%H%M%SZ)"
+    # the archived ledger is named by its run id, so that 'research <run id>/c<nn>' finds it again (lookup reads the
+    # archives); one from before the ids keeps the time of its archive. A directory of that name is never overwritten
+    rid="$(led_run run "$dir" 2>/dev/null)"; [[ "$rid" == r* ]] || rid=""
+    dest="$dir/docs/.local/backup/research-${rid:-$(date -u +%Y%m%dT%H%M%SZ)}"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        echo "REFUSED: $dest is already there; nothing was moved — look at it by hand before archiving again" >&2
+        exit 1
+    fi
     mkdir -p "$dir/docs/.local/backup" && mv "$base" "$dest" || { echo "error: cannot move $base to $dest" >&2; exit 2; }
     echo "ARCHIVED: $dest"
     say_next "bash $(sq "$here/research_ctl.sh") init $(sq "$dir") '<question>' [light] — the directory is free for a new question"

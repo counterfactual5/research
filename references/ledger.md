@@ -87,7 +87,7 @@
 
 ## 封条与篡改
 
-`.key` 里存着全部账本行算出的摘要。每次写入后脚本重算一遍；除 `init` 外的每个子命令动手前先核对，读和写一样。对不上就是账本被手改过：
+新账本的 `.key` 是带 `v2:` 的封条，覆盖账本行、生成后不变的 `run.id` 和 `question.txt` 原文。旧封条仍按原格式读写、归档，但不能证明问题原文，也没有跨轮引用 ID。每次写入后脚本重算一遍；除 `init` 外的每个子命令动手前先核对，读和写一样。对不上就是账本被手改过：
 
 ```
 LEDGER TAMPER: a ledger under … was edited by hand; …
@@ -113,11 +113,11 @@ HUMAN STOP: there is no research run in <目录>
 
 ## 给别的 skill 用
 
-下游消费者读已核验的主张，读账本，不解析报告的 Markdown。
+下游消费者读已核验的主张，不解析报告 Markdown。
 
 **轻档**：`research_ctl.sh init <目录> "<问题>" light`。规则一样，只是预算小：最多 3 个角度、6 个来源、6 条被核验的 `central` 主张；两票一致即定、分歧才第 3 票不变。档位写进封条（`profile.tsv`），手改会退出 12；`status` 的 `profile` 行显示它。适合做别的工作的前置：下游只要几条硬依据，不要一篇完整调研。问题不是用户原话时（例如 ship 里由规划推出来的外部事实），在问题前写明「转述：」，报告不做原话对照。
 
-**导出**：`research_ctl.sh export <目录>`，`verify done` 通过之前退出 3（`VERIFY GATE`），通过后每条 `confirmed` 主张一行，制表符分隔：
+**导出**：`research_ctl.sh export <目录>`，`verify done` 条件未满足时退出 3（`VERIFY GATE`），通过后每条 `confirmed` 主张一行，制表符分隔：
 
 | 列 | 内容 |
 |---|---|
@@ -130,7 +130,9 @@ HUMAN STOP: there is no research run in <目录>
 | 7 | 主张 |
 | 8 | 引句 |
 
-**换问题**：一个目录同时只有一个运行。上一个运行用完（下游已读过导出）后，`research_ctl.sh archive <目录>` 把它整个移到 `docs/.local/backup/research-<时间>/`（账本完好才移，手改过的退出 12、不移），目录就能 `init` 新问题。
+**稳定引用**：`research_ctl.sh run <目录>` 返回活动运行 ID。`export-refs <目录>` 和 `lookup <目录> <run_id>/cNN` 都返回在原八列前加了运行 ID 的 TSV；前者导出活动账本，后者在活动账本或归档里定位已确认的主张，两者均检查封条和核验门禁。旧账本 `run` 显示 `legacy`，`export-refs` 不导出它。历史裸编号（如 `research c01`）不自动迁移；要先核对原主张，再重新核验、用完整引用。
+
+**换问题**：一个目录同时只有一份活动账本。`research_ctl.sh archive <目录>` 将完好的账本移到 `docs/.local/backup/research-<run_id>/`，已有同名目标时不移动；旧账本仍按时间归档。归档后可在原目录 `init` 新问题，旧的完整引用仍指向原主张。同目录各操作共用一把有等待上限的锁，独立目录可并行。
 
 下游规则：`self` 与 `mixed` 的主张只能当排序线索，不能当作「已独立核验」的依据；引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断。
 
