@@ -272,7 +272,11 @@ verify)
     [[ "${sv:-0}" -gt 0 ]] && echo "NOTE: $sv vote(s) were cast by the driver itself (RESEARCH_VOTER=self): the report's limitations must say verification was not independent"
     [[ "$(led_run stats "$dir" | awk -F'\t' '$1 == "confirmed" { print $2 }')" -gt 0 ]] \
         || echo "NOTE: no claim survived; the run is inconclusive and the report says so"
-    say_next "write the report from the confirmed claims: bash $(sq "$here/research_ctl.sh") status $(sq "$dir") lists them"
+    if [[ "$(led_run stats "$dir" | awk -F'\t' '$1 == "profile" { print $2 }')" == light ]]; then
+        say_next "bash $(sq "$here/research_ctl.sh") export-refs $(sq "$dir") — a light run needs no report: this hands the confirmed claims on (write a report only to show the research to a person)"
+    else
+        say_next "write the report from the confirmed claims: bash $(sq "$here/research_ctl.sh") status $(sq "$dir") lists them"
+    fi
     exit 0 ;;
 report)
     # the report check: the gate first (a report is written only once every claim has a verdict), then what the report

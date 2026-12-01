@@ -405,7 +405,8 @@ sub has_quant { my $t = shift; $t =~ $NUMTOK ? 1 : 0 }
 if ($sub eq 'pool_note') {
     exit 0 unless @$C;
     my ($usable, $auth_ok, $left) = pool_health();
-    if ($usable < 4 || $auth_ok < 2) {
+    my ($min_usable, $min_auth) = $PROFILE eq 'light' ? (2, 1) : (4, 2); # a light run is meant to be small: its own floor
+    if ($usable < $min_usable || $auth_ok < $min_auth) {
         my $tail = $left > 0
             ? "$left fetch slot(s) left) — consider backfill search for independent benchmarks or primary docs"
             : "0 fetch slot(s) left) — note this source-pool gap in report limitations";
@@ -436,7 +437,8 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     print "claims\t" . scalar(@$C) . "\n";
     print "self_votes\t" . scalar(grep { ($_->[6] // '') eq 'self' } @$V) . "\n";
     print "quant_central\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C) . "\n";
-    print "to_verify\t" . scalar(verify_list()) . "\n";
+    my @tv = verify_list(); # a list in scalar context would be its last element
+    print "to_verify\t" . scalar(@tv) . "\n";
     print "$_\t" . ($n{$_} // 0) . "\n" for qw(open confirmed refuted unverifiable unvetted);
     exit 0;
 }
@@ -546,6 +548,7 @@ if ($sub eq 'next_step') { # what a new session does next, from the counts alone
     elsif ($pending) { print "step\tfetch: $pending source(s) not fetched yet (WebFetch, then research_ctl.sh source fetch, then claim add)\n" }
     elsif (!@$C) { print "step\tsearch: no claim yet, search more angles and fetch sources\n" }
     elsif ($open) { print "step\tverify: $open claim(s) on the list have no verdict (research_ctl.sh verify open)\n" }
+    elsif ($PROFILE eq 'light') { print "step\tdone: every claim has a verdict; a light run needs no report, research_ctl.sh export-refs hands the confirmed ones on\n" }
     else { print "step\treport: every claim has a verdict, write the report from the confirmed ones\n" }
     exit 0;
 }
