@@ -123,14 +123,22 @@ fetch_once() { # url outfile alt -> the HTTP status of one request; alt=1 is the
         curl -sSL --max-time 25 -A 'Mozilla/5.0 (research_ctl page check)' -o "$2" -w '%{http_code}' "$1" 2>/dev/null
     fi
 }
-fetch_page() { # url outfile -> prints the HTTP status the page answered ("000" when it could not be reached)
+fetch_try() { # url outfile alt -> the status the request ended with, in $fetch_code: "000" unless the whole transfer
+    # ended well. curl prints the last status it saw even when the body is then cut off (a timeout, a reset, an HTTP/2
+    # framing error) and leaves its non-zero exit; a status without a complete page behind it is no answer
+    fetch_code="$(fetch_once "$1" "$2" "$3")" || fetch_code=000
+    [[ "$fetch_code" =~ ^[0-9]{3}$ ]] || fetch_code=000
+}
+fetch_page() { # url outfile -> prints the HTTP status the page answered ("000" when it could not be reached, or not read whole)
     # Some sites refuse a browser-like UA (403) or a request with no Accept (406): that status alone is retried once, with
-    # the other header set. Read-only, the same timeout, never a third request.
-    local code=""
-    code="$(fetch_once "$1" "$2" 0)"
-    if [[ "$code" == 403 || "$code" == 406 ]]; then code="$(fetch_once "$1" "$2" 1)"; fi
-    [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
-    printf '%s' "$code"
+    # the other header set. A request that did not complete (000: a connection that was reset, a TLS or an HTTP/2 framing
+    # error, the timeout, a body cut off after the headers) is retried once with the same headers: such failures come and go
+    # on a network, and a quote left unchecked stays so for good. Read-only, the same timeout, never a third request.
+    local tries=0
+    fetch_try "$1" "$2" 0; tries=1
+    if [[ "$fetch_code" == 000 ]]; then fetch_try "$1" "$2" 0; tries=2; fi
+    if [[ "$fetch_code" == 403 || "$fetch_code" == 406 ]] && [[ $tries -lt 2 ]]; then fetch_try "$1" "$2" 1; fi
+    printf '%s' "$fetch_code"
 }
 ledger_broken() { # none | tamper | error -> the run cannot be read: exit 12. One message, on stderr: the ledger's
     # own die() line never shows, so the reason is said once

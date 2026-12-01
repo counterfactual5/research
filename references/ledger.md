@@ -81,7 +81,7 @@
 
 `status` 的 `quant_central` 数主张文本含「数字+单位」的 `central` 主张（与 `report check` 同一套数字识别）；它为 0 且已有 `confirmed` 时 `pool_note` 给一句 NOTE，提示补搜检查点（只数结构，不判断意图）。
 
-页面校验用 `curl` 取页面。`RESEARCH_NO_FETCH=1` 跳过校验（所有引句记为 `unchecked`，无网络环境用）；`RESEARCH_FETCH_CMD=<命令>` 换掉 curl（以 `<命令> <url> <输出文件>` 调用，标准输出打印 HTTP 状态码，测试用）。页面答 403 或 406（有的站拒绝浏览器式 UA 或没有 `Accept`）时，只读地换一套头（`curl/8.4.0` UA + `Accept: text/html`）重试一次，超时不变、不重试第三次；换 `RESEARCH_FETCH_CMD` 时重试以第三个参数 `alt` 调用。
+页面校验用 `curl` 取页面。`RESEARCH_NO_FETCH=1` 跳过校验（所有引句记为 `unchecked`，无网络环境用）；`RESEARCH_FETCH_CMD=<命令>` 换掉 curl（以 `<命令> <url> <输出文件>` 调用，标准输出打印 HTTP 状态码，测试用）。页面答 403 或 406（有的站拒绝浏览器式 UA 或没有 `Accept`）时，只读地换一套头（`curl/8.4.0` UA + `Accept: text/html`）重试一次，超时不变、不重试第三次；请求没完成（状态码 `000`：连接被重置、TLS 或 HTTP/2 帧错误、超时；或响应头已到、正文没传完——curl 非零退出，哪怕它打印的是 `200`）时用同一套头重试一次，两次都没完成才把引句记为 `unchecked`，没传完的状态码也不进缓存；换 `RESEARCH_FETCH_CMD` 时换头重试以第三个参数 `alt` 调用。
 
 预算：最多抓 15 个有效来源（`failed` / `unreliable` 不占名额，方便补搜），最多核验 25 条 `central` 主张。核验哪 25 条由脚本排序决定，先按重要性再按来源质量，驱动者不能指定。这份清单只有一份：`verify open` 列出的就是 `verify done` 要的，`export` 和 `resume` 也读它。
 
