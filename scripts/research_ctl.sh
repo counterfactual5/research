@@ -115,12 +115,25 @@ need_led() { # ledger args... -> the output in $OUT, or the run stops: REFUSED, 
     run_led "$@" || { echo "REFUSED: $OUT"; exit 1; }
 }
 fetch_once() { # url outfile alt -> the HTTP status of one request; alt=1 is the second header set (the default curl UA + Accept: text/html)
+    # --compressed: some sites always return gzip (1f 8b); without it the cache is binary and every quote fails
     if [[ -n "${RESEARCH_FETCH_CMD:-}" ]]; then
         if [[ "$3" == 1 ]]; then "$RESEARCH_FETCH_CMD" "$1" "$2" alt 2>/dev/null; else "$RESEARCH_FETCH_CMD" "$1" "$2" 2>/dev/null; fi
     elif [[ "$3" == 1 ]]; then
-        curl -sSL --max-time 25 -A 'curl/8.4.0' -H 'Accept: text/html' -o "$2" -w '%{http_code}' "$1" 2>/dev/null
+        curl -sSL --compressed --max-time 25 -A 'curl/8.4.0' -H 'Accept: text/html' -o "$2" -w '%{http_code}' "$1" 2>/dev/null
     else
-        curl -sSL --max-time 25 -A 'Mozilla/5.0 (research_ctl page check)' -o "$2" -w '%{http_code}' "$1" 2>/dev/null
+        curl -sSL --compressed --max-time 25 -A 'Mozilla/5.0 (research_ctl page check)' -o "$2" -w '%{http_code}' "$1" 2>/dev/null
+    fi
+}
+maybe_gunzip() { # file -> if the body still starts with gzip magic (stub fetch, or a server that ignored negotiation), replace it with the gunzipped text
+    local f="$1" tmp magic
+    [[ -f "$f" && -s "$f" ]] || return 0
+    magic="$(od -An -tx1 -N2 "$f" 2>/dev/null | tr -d ' \n')"
+    [[ "$magic" == "1f8b" ]] || return 0
+    tmp="$f.gunzip.$$"
+    if gzip -dc < "$f" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+        mv -f "$tmp" "$f"
+    else
+        rm -f "$tmp"
     fi
 }
 fetch_try() { # url outfile alt -> the status the request ended with, in $fetch_code: "000" unless the whole transfer
@@ -138,6 +151,7 @@ fetch_page() { # url outfile -> prints the HTTP status the page answered ("000" 
     fetch_try "$1" "$2" 0; tries=1
     if [[ "$fetch_code" == 000 ]]; then fetch_try "$1" "$2" 0; tries=2; fi
     if [[ "$fetch_code" == 403 || "$fetch_code" == 406 ]] && [[ $tries -lt 2 ]]; then fetch_try "$1" "$2" 1; fi
+    case "$fetch_code" in 2??) maybe_gunzip "$2" ;; esac
     printf '%s' "$fetch_code"
 }
 ledger_broken() { # none | tamper | error -> the run cannot be read: exit 12. One message, on stderr: the ledger's
@@ -222,6 +236,8 @@ claim)
             case "$page_status" in 2??|404|410) ;; *) # a definite answer is kept; anything else is asked again
                 page_status="$(fetch_page "$url" "$page_file")"; printf '%s\n' "$page_status" > "$st_file" ;;
             esac
+            # a cached 2xx body from an older fetch without --compressed may still be gzip; inflate before the quote check
+            case "$page_status" in 2??) maybe_gunzip "$page_file" ;; esac
         fi
     fi
     need_led claim_add "$dir" "$1" "$2" "$3" "$4" "$page_status" "$page_file"

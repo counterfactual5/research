@@ -424,8 +424,10 @@ if ($sub eq 'pool_note') {
         print "thin source pool (usable=$usable, primary/secondary with checked quotes=$auth_ok; $tail\n";
     }
     my $conf = grep { verdict_of($_) eq 'confirmed' } @$C;
+    my $n_central = grep { $_->[2] eq 'central' } @$C;
     my $quant = grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C;
-    print "no central claim carries a number with a unit (quant_central=0): a checkpoint for one more search for a measured figure, or say so in the limitations\n" if $conf >= 1 && $quant == 0;
+    # clause-only runs (text comparisons) confirm without any central claim: the NOTE would be a false alarm every time
+    print "no central claim carries a number with a unit (quant_central=0): a checkpoint for one more search for a measured figure, or say so in the limitations\n" if $conf >= 1 && $n_central >= 1 && $quant == 0;
     my $quant_conf = grep { $_->[2] eq 'central' && has_quant($_->[3]) && verdict_of($_) eq 'confirmed' } @$C;
     print "no confirmed claim carries a number with a unit (quant_confirmed=0; $quant central claim(s) with one did not survive verification): the figures are unverified, so a checkpoint for a measured figure from another source, or say so in the limitations\n" if $conf >= 1 && $quant >= 1 && $quant_conf == 0;
     exit 0;

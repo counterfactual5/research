@@ -101,7 +101,7 @@ bash <本目录>/scripts/research_ctl.sh claim add <目录> <来源编号> '<主
 
 - **不要自己写引句核对器**：驱动者在 `claim add` 之前另写脚本预核引句，是重复劳动（第 7 轮为此花了十几次工具调用，还写错过）。直接 `claim add`：引文不在页面上脚本会拒绝并说明原因，照拒绝改引句或换来源即可。
 - **引文对着页面验**：`claim add` 时脚本自己取一次页面（缓存在 `docs/.local/research/cache/`），引文不在页面上就拒绝（退出 1），页面答 404/410 也拒绝（那个来源要改记 `failed`）；页面取不到或文字太少（脚本壳、被限流）时放行，该主张的引句核对记为 `unchecked`，核验者和报告都会被告知
-- **引句被拒后的恢复**（`REFUSED: the quote is not on the page`）：引文要从脚本缓存的页面里取，不是从 WebFetch 的输出里取——WebFetch 给的是摘要式的内容，句子常常不是页面原文。先用 `rg -n '<关键词>' docs/.local/research/cache/<来源编号>.page` 找到页面上的原句，照它重引；多半是空白、换行或符号形式不同。如果缓存里只有脚本壳（JS 渲染，搜不到任何相关文字），这个来源对脚本不可读：换同一机构的可读版本（如 HTML 版、官方 raw 源），或换来源。两种都不行就放弃这条主张，不要改写引句凑数
+- **引句被拒后的恢复**（`REFUSED: the quote is not on the page`，或 `clause` 因 `unchecked` 被拒）：引文要从脚本缓存的页面里取，不是从 WebFetch 的输出里取——WebFetch 给的是摘要式的内容，句子常常不是页面原文。先用 `rg -n '<关键词>' docs/.local/research/cache/<来源编号>.page` 找到页面上的原句，照它重引；多半是空白、换行或符号形式不同。如果缓存里只有脚本壳、反爬挑战页，或 gzip 魔数（脚本会先解压；仍读不出文字时），这个来源对脚本不可读。依次尝试：(1) 同一机构的可读版本（HTML 版、官方 raw、PDF 的纯文本镜像）；(2) 该 URL 的 Wayback / archive.ph 等公开快照（作为**新来源** `source add` 入账，引句对着快照校验；局限一节写明「来自快照，可能与现网不同」）；(3) 都没有就放弃这条主张或降成 `supporting`，不要改写引句凑数。壳页面清 pending 用 `source fetch <编号> failed`，不要假装抓过
 - `source add` 只收完整的 http(s) 地址：`NONE`、「GitHub 上的 uv 仓库」这类描述会被拒绝，不占名额
 
 - 没有先记 `source fetch` 的来源，不能加主张（退出 1）
