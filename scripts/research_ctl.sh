@@ -25,6 +25,9 @@
 #        research_ctl.sh run <dir>                    the id of the run active in the directory ('legacy' for one from before the ids)
 #        research_ctl.sh lookup <dir> <run id>/<claim id>   that claim of that run, the run active or archived: exit 0 and its row
 #                                                     (the run id first) once that ledger is sealed, its gate passed, the claim confirmed
+#        research_ctl.sh matrix init <dir> "<objects-csv>" "<dims-csv>"   enumeration coverage grid at docs/.local/research-matrix/ (outside any sealed run)
+#        research_ctl.sh matrix bind <dir> "<object>" "<dim>" <run id>/<claim id>   bind a confirmed claim into a cell (lookup across child runs)
+#        research_ctl.sh matrix check <dir>           MATRIX GATE (exit 3) while any cell is still empty
 #        research_ctl.sh archive <dir>                move a run of an intact ledger to docs/.local/backup/research-<run id>/, so the directory can start a new question
 #        research_ctl.sh status <dir> | resume <dir>
 # A reference from outside is 'research <run id>/c<nn>': claim ids start again in every run, so a bare c<nn> names nothing
@@ -43,7 +46,7 @@ r_lib="$(cd "$here/../../lib/scripts" 2>/dev/null && pwd -P)"
 [[ -f "$r_lib/_next.sh" ]] || r_lib="${RESEARCH_SHARED_DIR:-}"
 [[ -n "$r_lib" && -f "$r_lib/_env.sh" ]] && . "$r_lib/_env.sh"
 if [[ -n "$r_lib" && -f "$r_lib/_next.sh" ]]; then . "$r_lib/_next.sh"; fi
-usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | status <dir> | resume <dir>'
+usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix check <dir> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
 [[ -f "$led" ]] || { echo "error: $led not found next to research_ctl.sh" >&2; exit 2; }
 [[ $# -ge 1 ]] || die_usage
@@ -72,6 +75,13 @@ case "$sub" in
             *) die_usage ;;
         esac ;;
     report) [[ "$sub2" == check ]] || die_usage; shift; n_min=2; n_max=2 ;;
+    matrix)
+        case "$sub2" in
+            init) shift; n_min=3; n_max=3 ;;
+            bind) shift; n_min=4; n_max=4 ;;
+            check) shift; n_min=1; n_max=1 ;;
+            *) die_usage ;;
+        esac ;;
     status|resume) sub2="" ;;
     *) die_usage ;;
 esac
@@ -173,12 +183,15 @@ seal_check() { # before any read of the ledger: stops (exit 12) when there is no
 }
 
 # Check the seal under the same guard as the read, write or archive.
-if [[ "$sub" != init && ! -d "$dir/docs/.local" ]]; then
+# matrix lives outside any sealed run (research-matrix/); it must not demand a research ledger.
+if [[ "$sub" != init && "$sub" != matrix && ! -d "$dir/docs/.local" ]]; then
     if [[ "$sub" == lookup ]]; then echo "NO RUN: no research run $rid in $dir, active or archived"; exit 1; fi
     ledger_broken none
 fi
-lock_take
-case "$sub" in init|lookup) ;; *) seal_check ;; esac
+if [[ "$sub" != matrix ]]; then
+    lock_take
+    case "$sub" in init|lookup) ;; *) seal_check ;; esac
+fi
 
 # ---- one case for every subcommand: the ledger decides, this prints what it decided
 case "$sub" in
@@ -348,6 +361,66 @@ lookup)
         *) echo "error: the ledger answered '$out'" >&2; exit 2 ;;
     esac
     exit 0 ;;
+matrix)
+    mx="$here/_research_matrix.pl"
+    [[ -f "$mx" ]] || { echo "error: $mx not found next to research_ctl.sh" >&2; exit 2; }
+    mkdir -p "$dir/docs/.local"
+    # a lock next to the matrix, not the research ledger lock: child runs may still hold their own .research.lock
+    mx_lock="$dir/docs/.local/.research-matrix.lock"
+    exec 8>>"$mx_lock" || { echo "error: cannot open matrix lock $mx_lock" >&2; exit 2; }
+    perl -e 'use Fcntl qw(:flock); open(my $f, ">>&=", 8) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($f, LOCK_EX) or exit 1'         || { echo "BUSY: another research_ctl.sh still holds the matrix of $dir (docs/.local/.research-matrix.lock)" >&2; exit 1; }
+    case "$sub2" in
+        init)
+            out="$(perl "$mx" init "$dir" "$1" "$2" 2>&1)"; rc=$?
+            [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
+            printf '%s\n' "$out"
+            say_next "after each child run's export-refs: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id>"
+            exit 0 ;;
+        bind)
+            [[ "$3" =~ ^(r[0-9a-f]{16})/(c[0-9]{2,})$ ]] || die_usage
+            brid="${BASH_REMATCH[1]}"; bcid="${BASH_REMATCH[2]}"
+            # find a child (or this dir) that owns the run: active run.id or archived backup
+            owner=""
+            for cand in "$dir" "$dir"/*; do
+                [[ -d "$cand" ]] || continue
+                if [[ -f "$cand/docs/.local/research/run.id" ]] && [[ "$(tr -d '[:space:]' < "$cand/docs/.local/research/run.id" 2>/dev/null)" == "$brid" ]]; then
+                    owner="$cand"; break
+                fi
+                if [[ -d "$cand/docs/.local/backup/research-$brid" ]]; then
+                    owner="$cand"; break
+                fi
+            done
+            [[ -n "$owner" ]] || { echo "NO RUN: no research run $brid under $dir (looked in $dir and each child for an active run.id or docs/.local/backup/research-$brid)"; exit 1; }
+            # confirm via lookup on the owner directory (must be confirmed)
+            lout="$(bash "$here/research_ctl.sh" lookup "$owner" "$brid/$bcid" 2>&1)"; lrc=$?
+            case $lrc in
+                0) ;;
+                3) echo "$lout"; exit 3 ;;
+                12) echo "$lout" >&2; exit 12 ;;
+                1) echo "$lout" >&2; exit 1 ;;
+                *) echo "error: lookup failed: $lout" >&2; exit 2 ;;
+            esac
+            out="$(perl "$mx" bind "$dir" "$1" "$2" "$brid/$bcid" 2>&1)"; rc=$?
+            [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
+            printf '%s\n' "$out"
+            echo "LOOKUP OK: $brid/$bcid confirmed in $owner"
+            exit 0 ;;
+        check)
+            out="$(perl "$mx" check "$dir" 2>&1)"; rc=$?
+            if [[ $rc -eq 3 ]]; then
+                n="$(printf '%s\n' "$out" | awk -F'\t' '$1=="gate"{print $2; exit}')"
+                total="$(printf '%s\n' "$out" | awk -F'\t' '$1=="gate"{print $3; exit}')"
+                echo "MATRIX GATE: $n of $total cell(s) still empty (object, dimension):"
+                printf '%s\n' "$out" | awk -F'\t' 'NF==2 { printf "    %s  ×  %s\n", $1, $2 }'
+                say_next "bind a confirmed claim into each empty cell: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id> — or list the gaps in the summary report's limitations and leave them empty only with an explicit reason"
+                exit 3
+            fi
+            [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
+            printf '%s\n' "$out"
+            exit 0 ;;
+    esac
+    die_usage ;;
+
 archive)
     # the archived ledger is named by its run id, so that 'research <run id>/c<nn>' finds it again (lookup reads the
     # archives); one from before the ids keeps the time of its archive. A directory of that name is never overwritten
