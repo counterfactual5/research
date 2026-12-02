@@ -40,7 +40,7 @@
 
 **`votes.tsv`**：`主张编号` `票号` `结论` `把握` `证据` `反方来源` `投票人`
 
-- 投票人：只有驱动者本人投的票（入账时设了 `RESEARCH_VOTER=self`）才有第七列 `self`；普通票和旧账本都只有前六列，读作独立核验者。`stats` 的 `self_votes` 数它
+- 投票人（第七列，新票必写）：`self`（`RESEARCH_VOTER=self`，驱动者自投）、`dispatch:dN`（`RESEARCH_VOTER=dN` 或 `dispatch:dN`，绑定子代理派发回执）、`unattested`（未设 `RESEARCH_VOTER`）。旧账本缺第七列或为空时读作 `unattested`——**不再**把空列当成独立核验。`stats` 有 `self_votes` / `attested_votes` / `unattested_votes`
 
 值的取值范围：
 
@@ -138,7 +138,7 @@ HUMAN STOP: there is no research run in <目录>
 | 3 | 来源 URL |
 | 4 | 来源质量 |
 | 5 | 引句核对：`ok` 或 `unchecked` |
-| 6 | 独立性：`independent`（票全由独立核验者投）、`self`（全是驱动者自投，`RESEARCH_VOTER=self`）或 `mixed` |
+| 6 | 独立性：`attested`（票均带 `dispatch:dN`）、`self`（全是驱动者自投）、`mixed`（自投与派发回执混用）、`unattested`（至少一票无回执；旧空列也归此） |
 | 7 | 主张 |
 | 8 | 引句 |
 
@@ -146,5 +146,5 @@ HUMAN STOP: there is no research run in <目录>
 
 **换问题**：一个目录同时只有一份活动账本。`research_ctl.sh archive <目录>` 将完好的账本移到 `docs/.local/backup/research-<run_id>/`，已有同名目标时不移动；旧账本仍按时间归档。归档后可在原目录 `init` 新问题，旧的完整引用仍指向原主张。同目录各操作共用一把有等待上限的锁，独立目录可并行。
 
-下游规则：`self` 与 `mixed` 的主张只能当排序线索，不能当作「已独立核验」的依据；引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断。
+下游规则：只有 `attested` 可当「已独立核验」；`self` / `mixed` / `unattested` 只能当排序线索。引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断（有任何 `unattested` 票则整轮为 `unattested`）。
 

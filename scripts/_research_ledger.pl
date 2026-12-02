@@ -330,12 +330,20 @@ if ($sub eq 'vote') { # dir claim id, vote no, refuted|upheld, high|medium|low, 
     die "the confidence must be high, medium or low\n" unless $conf =~ /^(?:high|medium|low)$/;
     die "a vote carries evidence: a specific reason, not a bare verdict\n" unless length $ev;
     die "vote $no on $cid is already recorded\n" if grep { $_->[0] eq $cid && $_->[1] == $no } @$V;
-    # who cast it: RESEARCH_VOTER=self when the driver voted itself (no independent verifier was available); the
-    # column is a disclosure, not a gate: stats and the report check name such votes so the report has to say so
-    my $voter = ($ENV{RESEARCH_VOTER} // '') eq 'self' ? 'self' : '';
-    push @$V, [$cid, $no, $verdict, $conf, $ev, $counter, ($voter ? ($voter) : ())]; # an ordinary vote keeps its six columns
+    # who cast it (always written; empty used to mean "independent", which let a driver-forged vote look attested):
+    #   RESEARCH_VOTER=self       -> self (driver cast it; disclosure)
+    #   RESEARCH_VOTER=dN         -> dispatch:dN (bound to a subagent dispatch id)
+    #   unset / anything else blank -> unattested (recorded, but never called independent)
+    my $raw = $ENV{RESEARCH_VOTER} // '';
+    my $voter;
+    if ($raw eq 'self') { $voter = 'self' }
+    elsif ($raw =~ /\A(?:dispatch:)?(d[0-9]+)\z/) { $voter = "dispatch:$1" }
+    elsif ($raw eq '') { $voter = 'unattested' }
+    else { die "RESEARCH_VOTER must be self, dN (a dispatch id), or empty (unattested); got \"$raw\"\n" }
+    push @$V, [$cid, $no, $verdict, $conf, $ev, $counter, $voter];
     put("$B/votes.tsv", $V); rekey($B);
-    print "recorded $cid vote $no $verdict $conf" . ($voter ? ' (self-cast)' : '') . "\n"; exit 0;
+    my $tag = $voter eq 'self' ? ' (self-cast)' : $voter =~ /^dispatch:/ ? " ($voter)" : ' (unattested)';
+    print "recorded $cid vote $no $verdict $conf$tag\n"; exit 0;
 }
 sub host_ceiling { # source key (host/path) -> the worst quality its host allows, or undef: user-generated hosts are no primary
     my $k = shift; my ($h) = $k =~ m{^([^/?#]+)};
@@ -379,10 +387,39 @@ sub verdict_of { # claim row -> the verdict the report and the status see: a sup
     return 'unvetted' unless $c->[2] eq 'central' && $ON_LIST{$c->[0]};
     (tally($c->[0]))[2]
 }
-sub independence_of { # claim id -> independent | self | mixed: who cast its votes (a disclosure, not a gate)
+sub voter_of { # vote row -> self | dispatch:dN | unattested (legacy empty column = unattested)
+    my $v = shift;
+    my $raw = $v->[6] // '';
+    return 'self' if $raw eq 'self';
+    return $raw if $raw =~ /\Adispatch:d[0-9]+\z/;
+    return 'unattested'; # empty, missing, or anything else that is not an attestation
+}
+sub independence_of { # claim id -> attested | self | mixed | unattested: who cast its votes (a disclosure, not a gate)
+    # "independent" is retired: a blank voter used to mean that, which made forged votes look attested
     my $cid = shift;
-    my @v = grep { $_->[0] eq $cid } @$V; my $ns = scalar(grep { ($_->[6] // '') eq 'self' } @v);
-    !$ns ? 'independent' : $ns == @v ? 'self' : 'mixed'
+    my @v = grep { $_->[0] eq $cid } @$V;
+    return 'unattested' unless @v;
+    my %k;
+    for my $row (@v) {
+        my $t = voter_of($row);
+        $k{ $t eq 'self' ? 'self' : $t =~ /^dispatch:/ ? 'attested' : 'unattested' } = 1;
+    }
+    return 'unattested' if $k{unattested};
+    return 'self' if $k{self} && !$k{attested};
+    return 'attested' if $k{attested} && !$k{self};
+    return 'mixed';
+}
+sub run_independence { # whole-run disclosure for status
+    return 'unattested' unless @$V;
+    my %k;
+    for my $row (@$V) {
+        my $t = voter_of($row);
+        $k{ $t eq 'self' ? 'self' : $t =~ /^dispatch:/ ? 'attested' : 'unattested' } = 1;
+    }
+    return 'unattested' if $k{unattested};
+    return 'self' if $k{self} && !$k{attested};
+    return 'attested' if $k{attested} && !$k{self};
+    return 'mixed';
 }
 if ($sub eq 'tally') { my ($u, $r, $t) = tally(shift); print "$u $r $t\n"; exit 0 }
 if ($sub eq 'verify_open') { # the verify list, one line per claim: id<TAB>source id<TAB>importance<TAB>claim<TAB>quote<TAB>url<TAB>quote check
@@ -438,10 +475,12 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     my %n = (open => 0, confirmed => 0, refuted => 0, unverifiable => 0, unvetted => 0);
     $n{ verdict_of($_) }++ for @$C;
     my ($usable, $auth_ok) = pool_health();
-    my $nself = scalar(grep { ($_->[6] // '') eq 'self' } @$V);
+    my $nself = scalar(grep { voter_of($_) eq 'self' } @$V);
+    my $nun = scalar(grep { voter_of($_) eq 'unattested' } @$V);
+    my $natt = scalar(grep { voter_of($_) =~ /^dispatch:/ } @$V);
     print "run\t" . (run_id($B) || 'legacy') . "\n";
     print "profile\t$PROFILE\n";
-    print "independence\t" . (!@$V || !$nself ? 'independent' : $nself == @$V ? 'self' : 'mixed') . "\n";
+    print "independence\t" . run_independence() . "\n";
     print "angles\t" . scalar(@$A) . "\n";
     print "sources\t" . scalar(keys %live) . "\n";
     print "dropped\t" . (scalar(@$S) - scalar(keys %live)) . "\n";
@@ -450,7 +489,9 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     print "usable_sources\t$usable\n";
     print "authoritative_ok\t$auth_ok\n";
     print "claims\t" . scalar(@$C) . "\n";
-    print "self_votes\t" . scalar(grep { ($_->[6] // '') eq 'self' } @$V) . "\n";
+    print "self_votes\t$nself\n";
+    print "attested_votes\t$natt\n";
+    print "unattested_votes\t$nun\n";
     print "quant_central\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) } @$C) . "\n";
     print "quant_confirmed\t" . scalar(grep { $_->[2] eq 'central' && has_quant($_->[3]) && verdict_of($_) eq 'confirmed' } @$C) . "\n";
     my @tv = verify_list(); # a list in scalar context would be its last element
@@ -550,8 +591,10 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
     print join("\t", 'problem', @$_), "\n" for @problem;
     my @unchecked = sort grep { $cited{$_} && ($row{$_}[5] || 'unchecked') ne 'ok' } keys %cited;
     print "note\tthe quotes of cited claim(s) @unchecked could not be checked against their pages: say so in the limitations\n" if @unchecked;
-    my $self_n = scalar(grep { $cited{$_->[0]} && ($_->[6] // '') eq 'self' } @$V);
+    my $self_n = scalar(grep { $cited{$_->[0]} && voter_of($_) eq 'self' } @$V);
     print "note\t$self_n vote(s) on cited claims were cast by the driver itself, not by independent verifiers: say so in the limitations\n" if $self_n;
+    my $un_n = scalar(grep { $cited{$_->[0]} && voter_of($_) eq 'unattested' } @$V);
+    print "note\t$un_n vote(s) on cited claims are unattested (no RESEARCH_VOTER=self and no dispatch id): they are not proof of independent verification; say so in the limitations\n" if $un_n;
     print "cited\t" . scalar(keys %cited) . "\n";
     exit(@problem ? 1 : 0);
 }

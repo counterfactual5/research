@@ -53,6 +53,7 @@ description: 深度研究模式：对一个需要多来源、可核查的问题�
 | 新会话接手 / 不知道下一步 | `research_ctl.sh resume` · [startup.md](references/startup.md#续跑) |
 | 核验者卡死、限流、返回空 | [verify.md](references/verify.md#核验失败) |
 | 没有一条主张通过核验 | [report.md](references/report.md#没有结论时) |
+| 跑完抽查投票人 / 报告诚实性 | [audit-run.md](references/audit-run.md) |
 
 ## 脚本与参考索引
 

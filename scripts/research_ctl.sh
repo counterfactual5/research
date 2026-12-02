@@ -35,6 +35,8 @@
 # that lasts, and an archived run stays readable by its id (lookup reads docs/.local/backup/research-<run id>/ as well).
 # env:  RESEARCH_NO_FETCH=1 skips the page check (every quote stays "unchecked"); RESEARCH_FETCH_CMD=<cmd> replaces
 #       curl: it is called as <cmd> <url> <outfile> and prints the HTTP status (a retry after 403/406 adds a 3rd arg: alt).
+#       RESEARCH_VOTER=self|dN|dispatch:dN tags who cast a vote (always written): self = driver; dN = subagent dispatch
+#       receipt; unset = unattested (recorded, never called independent — blank used to mean that and hid forged votes).
 # exit: 0 ok | 1 refused | 2 usage | 3 gate not met | 12 LEDGER TAMPER. bash 3.2, BSD tools, perl; no jq.
 set -u
 export LC_ALL=C
@@ -301,6 +303,8 @@ verify)
     led_run stats "$dir" | awk -F'\t' '$1 ~ /^(claims|confirmed|refuted|unverifiable|unvetted)$/ { printf "%s: %s\n", $1, $2 }'
     sv="$(led_run stats "$dir" | awk -F'\t' '$1 == "self_votes" { print $2 }')"
     [[ "${sv:-0}" -gt 0 ]] && echo "NOTE: $sv vote(s) were cast by the driver itself (RESEARCH_VOTER=self): the report's limitations must say verification was not independent"
+    uv="$(led_run stats "$dir" | awk -F'\t' '$1 == "unattested_votes" { print $2 }')"
+    [[ "${uv:-0}" -gt 0 ]] && echo "NOTE: $uv vote(s) are unattested (no RESEARCH_VOTER=self and no dispatch id): they are not proof of independent verification; say so in the limitations"
     [[ "$(led_run stats "$dir" | awk -F'\t' '$1 == "confirmed" { print $2 }')" -gt 0 ]] \
         || echo "NOTE: no claim survived; the run is inconclusive and the report says so"
     led_run pool_note "$dir" | grep -E '^no (central|confirmed) claim carries a number' | sed 's/^/NOTE: /' || true
