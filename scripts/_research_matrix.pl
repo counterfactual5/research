@@ -11,6 +11,8 @@
 #   _research_matrix.pl check  <parent>
 #   _research_matrix.pl show   <parent>
 # exit: 0 ok | 1 refused | 2 usage | 3 MATRIX GATE (empty cells)
+# Every file is read and written as bytes: the arguments are already UTF-8 on the command line, and an encoding
+# layer on top of that would write every CJK name twice-encoded (éªé... instead of 阿里云).
 # A cell is "-' (empty, fails check), "r…/cNN" (bound), or "absent:<reason>" (explicitly no document for that
 # dimension — passes check, reason must be ≥4 non-space chars). Do not stretch a near-match clause into a cell
 # that the object does not have; mark it absent instead.
@@ -68,7 +70,7 @@ sub split_csv {
 
 sub read_spec {
     my (%obj, %dim, @objs, @dims);
-    open my $h, '<:encoding(UTF-8)', spec_path() or die "no matrix in $parent (research_ctl.sh matrix init first)\n";
+    open my $h, '<', spec_path() or die "no matrix in $parent (research_ctl.sh matrix init first)\n";
     while (my $l = <$h>) {
         chomp $l;
         next if $l =~ /\A\s*(?:#|$)/;
@@ -93,7 +95,7 @@ sub read_cells {
     my %cell;
     my $p = cells_path();
     return \%cell unless -f $p;
-    open my $h, '<:encoding(UTF-8)', $p or die "cannot read $p: $!\n";
+    open my $h, '<', $p or die "cannot read $p: $!\n";
     while (my $l = <$h>) {
         chomp $l;
         next if $l =~ /\A\s*(?:#|$)/;
@@ -109,7 +111,7 @@ sub write_cells {
     my ($objs, $dims, $cell) = @_;
     make_path(mdir());
     my $tmp = cells_path() . ".tmp.$$";
-    open my $h, '>:encoding(UTF-8)', $tmp or die "cannot write $tmp: $!\n";
+    open my $h, '>', $tmp or die "cannot write $tmp: $!\n";
     for my $o (@$objs) {
         for my $d (@$dims) {
             my $k = "$o\t$d";
@@ -133,7 +135,7 @@ if ($sub eq 'init') {
     for (@objs, @dims) { die "duplicate name in init: $_\n" if $seen{$_}++ }
     make_path(mdir());
     my $stmp = spec_path() . ".tmp.$$";
-    open my $h, '>:encoding(UTF-8)', $stmp or die "cannot write spec: $!\n";
+    open my $h, '>', $stmp or die "cannot write spec: $!\n";
     print {$h} "object\t$_\n" for @objs;
     print {$h} "dimension\t$_\n" for @dims;
     close $h or die "cannot close spec: $!\n";
