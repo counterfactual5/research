@@ -40,15 +40,15 @@
 # exit: 0 ok | 1 refused | 2 usage | 3 gate not met | 12 LEDGER TAMPER. bash 3.2, BSD tools, perl; no jq.
 set -u
 export LC_ALL=C
+# Prefer system tools while retaining the caller's PATH for configured helpers.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"
+export PATH
+sq() { local s="$1" q="'\\''"; printf "'%s'" "${s//\'/$q}"; }
+say_next() { printf 'NEXT: %s (continue; do not ask the user)\n' "$*"; }
+say_human_stop() { printf 'HUMAN STOP: %s\n' "$*"; }
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 led="$here/_research_ledger.pl"
-# shared helpers are used when that library sits next to research (symlinks resolved); without it every gate
-# still works, only the hand-off line loses nothing but that environment hardening
-r_lib="$(cd "$here/../../lib/scripts" 2>/dev/null && pwd -P)"
-[[ -f "$r_lib/_next.sh" ]] || r_lib="${RESEARCH_SHARED_DIR:-}"
-[[ -n "$r_lib" && -f "$r_lib/_env.sh" ]] && . "$r_lib/_env.sh"
-if [[ -n "$r_lib" && -f "$r_lib/_next.sh" ]]; then . "$r_lib/_next.sh"; fi
 usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix absent <dir> "<object>" "<dim>" "<reason>" | matrix check <dir> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
 [[ -f "$led" ]] || { echo "error: $led not found next to research_ctl.sh" >&2; exit 2; }
