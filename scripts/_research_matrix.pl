@@ -5,18 +5,22 @@
 # (run_id/cNN) or "-".
 #
 # usage:
-#   _research_matrix.pl init  <parent> <objects-csv> <dims-csv>
-#   _research_matrix.pl bind  <parent> <object> <dim> <run_id/cNN>
-#   _research_matrix.pl check <parent>
-#   _research_matrix.pl show  <parent>
-# exit: 0 ok | 1 refused / matrix gate | 2 usage | 3 MATRIX GATE (empty cells)
+#   _research_matrix.pl init   <parent> <objects-csv> <dims-csv>
+#   _research_matrix.pl bind   <parent> <object> <dim> <run_id/cNN>
+#   _research_matrix.pl absent <parent> <object> <dim> <reason>
+#   _research_matrix.pl check  <parent>
+#   _research_matrix.pl show   <parent>
+# exit: 0 ok | 1 refused | 2 usage | 3 MATRIX GATE (empty cells)
+# A cell is "-' (empty, fails check), "r…/cNN" (bound), or "absent:<reason>" (explicitly no document for that
+# dimension — passes check, reason must be ≥4 non-space chars). Do not stretch a near-match clause into a cell
+# that the object does not have; mark it absent instead.
 use strict;
 use warnings;
 use File::Path qw(make_path);
 
 my $sub = shift @ARGV // '';
 my $parent = shift @ARGV // '';
-die "usage: _research_matrix.pl init|bind|check|show <parent> …\n" unless length $parent && $sub =~ /^(?:init|bind|check|show)$/;
+die "usage: _research_matrix.pl init|bind|absent|check|show <parent> …\n" unless length $parent && $sub =~ /^(?:init|bind|absent|check|show)$/;
 
 sub mdir { "$parent/docs/.local/research-matrix" }
 sub spec_path { mdir() . "/spec.tsv" }
@@ -27,6 +31,27 @@ sub clean {
     $s =~ s/\A\s+|\s+\z//g;
     $s =~ s/\t/ /g;
     $s;
+}
+
+sub is_ref {
+    my $r = shift // '';
+    $r =~ /\Ar[0-9a-f]{16}\/c[0-9]{2,}\z/;
+}
+sub is_absent {
+    my $r = shift // '';
+    $r =~ /\Aabsent:.+/;
+}
+sub absent_reason {
+    my $r = shift // '';
+    return '' unless $r =~ /\Aabsent:(.*)\z/s;
+    return clean($1);
+}
+sub cell_state { # value -> empty|bound|absent|bad
+    my $r = shift // '';
+    return 'empty' if $r eq '' || $r eq '-';
+    return 'bound' if is_ref($r);
+    return 'absent' if is_absent($r) && length(absent_reason($r)) >= 4;
+    return 'bad';
 }
 
 sub split_csv {
@@ -138,34 +163,60 @@ if ($sub eq 'bind') {
     exit 0;
 }
 
+if ($sub eq 'absent') {
+    my ($obj, $dim, $reason) = @ARGV;
+    die "usage: _research_matrix.pl absent <parent> <object> <dim> <reason>\n" unless defined $obj && defined $dim && defined $reason;
+    $obj = clean($obj); $dim = clean($dim); $reason = clean($reason);
+    die "absent needs a reason of at least 4 non-space characters (why this object has no document for that dimension)\n"
+        unless $reason =~ /\S{4,}/;
+    die "absent reason must not look like a claim ref\n" if is_ref($reason);
+    die "absent reason must not itself start with absent:\n" if $reason =~ /\Aabsent:/;
+    my ($objs, $dims) = read_spec();
+    my %ok_o = map { $_ => 1 } @$objs;
+    my %ok_d = map { $_ => 1 } @$dims;
+    die "object \"$obj\" is not in the matrix spec\n" unless $ok_o{$obj};
+    die "dimension \"$dim\" is not in the matrix spec\n" unless $ok_d{$dim};
+    my $cell = read_cells();
+    my $k = "$obj\t$dim";
+    $cell->{$k} = "absent:$reason";
+    write_cells($objs, $dims, $cell);
+    print "ABSENT $obj × $dim — $reason\n";
+    exit 0;
+}
+
 if ($sub eq 'check' || $sub eq 'show') {
     my ($objs, $dims) = read_spec();
     my $cell = read_cells();
-    my @missing;
-    my $filled = 0;
+    my (@missing, @bad);
+    my ($bound, $absent) = (0, 0);
     for my $o (@$objs) {
         for my $d (@$dims) {
             my $k = "$o\t$d";
             my $r = $cell->{$k} // '-';
-            if ($r eq '-' || $r eq '') {
-                push @missing, "$o\t$d";
-            } else {
-                $filled++;
-            }
+            my $st = cell_state($r);
+            if ($st eq 'empty') { push @missing, "$o\t$d"; }
+            elsif ($st eq 'bound') { $bound++; }
+            elsif ($st eq 'absent') { $absent++; }
+            else { push @bad, "$o\t$d\t$r"; }
             print "$o\t$d\t$r\n" if $sub eq 'show';
         }
     }
     my $total = @$objs * @$dims;
     if ($sub eq 'show') {
-        print "filled\t$filled\ttotal\t$total\tmissing\t" . scalar(@missing) . "\n";
+        print "bound\t$bound\tabsent\t$absent\ttotal\t$total\tmissing\t" . scalar(@missing) . "\n";
         exit 0;
     }
+    if (@bad) {
+        print "bad\t" . scalar(@bad) . "\n";
+        print "$_\n" for @bad;
+        exit 1;
+    }
     if (@missing) {
-        print "gate\t" . scalar(@missing) . "\t$total\n";
+        print "gate\t" . scalar(@missing) . "\t$total\tbound\t$bound\tabsent\t$absent\n";
         print "$_\n" for @missing;
         exit 3;
     }
-    print "MATRIX OK: $filled/$total cells bound\n";
+    print "MATRIX OK: $total/$total cells settled ($bound bound, $absent absent)\n";
     exit 0;
 }
 

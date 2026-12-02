@@ -118,9 +118,9 @@ HUMAN STOP: there is no research run in <目录>
 | 文件 | 一行是什么 | 谁写 |
 |---|---|---|
 | `spec.tsv` | `object\t名称` 或 `dimension\t名称` | `matrix init` |
-| `cells.tsv` | `对象\t维度\t引用`（引用为 `r…/cNN` 或 `-`） | `matrix init` / `matrix bind` |
+| `cells.tsv` | `对象\t维度\t状态`（`r…/cNN` / `absent:<原因>` / `-`） | `matrix init` / `matrix bind` / `matrix absent` |
 
-`matrix bind` 只接受 `lookup` 已确认的主张；找不到运行或未确认则拒绝。`matrix check` 发现仍为 `-` 的格子时退出 3（`MATRIX GATE`），打印空缺清单。
+`matrix bind` 只接受 `lookup` 已确认的主张；找不到运行或未确认则拒绝。`matrix absent` 把格子标成「该对象没有这一维的文书」，原因至少 4 个非空白字符；不要用它回避能找到的原文。`matrix check` 发现仍为 `-` 的格子时退出 3（`MATRIX GATE`）；`absent` 与绑定都算已结算。
 
 ## 给别的 skill 用
 

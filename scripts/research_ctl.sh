@@ -27,7 +27,8 @@
 #                                                     (the run id first) once that ledger is sealed, its gate passed, the claim confirmed
 #        research_ctl.sh matrix init <dir> "<objects-csv>" "<dims-csv>"   enumeration coverage grid at docs/.local/research-matrix/ (outside any sealed run)
 #        research_ctl.sh matrix bind <dir> "<object>" "<dim>" <run id>/<claim id>   bind a confirmed claim into a cell (lookup across child runs)
-#        research_ctl.sh matrix check <dir>           MATRIX GATE (exit 3) while any cell is still empty
+#        research_ctl.sh matrix absent <dir> "<object>" "<dim>" "<reason>"  mark a cell as no document for that dimension (passes check)
+#        research_ctl.sh matrix check <dir>           MATRIX GATE (exit 3) while any cell is still empty (-)
 #        research_ctl.sh archive <dir>                move a run of an intact ledger to docs/.local/backup/research-<run id>/, so the directory can start a new question
 #        research_ctl.sh status <dir> | resume <dir>
 # A reference from outside is 'research <run id>/c<nn>': claim ids start again in every run, so a bare c<nn> names nothing
@@ -46,7 +47,7 @@ r_lib="$(cd "$here/../../lib/scripts" 2>/dev/null && pwd -P)"
 [[ -f "$r_lib/_next.sh" ]] || r_lib="${RESEARCH_SHARED_DIR:-}"
 [[ -n "$r_lib" && -f "$r_lib/_env.sh" ]] && . "$r_lib/_env.sh"
 if [[ -n "$r_lib" && -f "$r_lib/_next.sh" ]]; then . "$r_lib/_next.sh"; fi
-usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix check <dir> | status <dir> | resume <dir>'
+usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix absent <dir> "<object>" "<dim>" "<reason>" | matrix check <dir> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
 [[ -f "$led" ]] || { echo "error: $led not found next to research_ctl.sh" >&2; exit 2; }
 [[ $# -ge 1 ]] || die_usage
@@ -79,6 +80,7 @@ case "$sub" in
         case "$sub2" in
             init) shift; n_min=3; n_max=3 ;;
             bind) shift; n_min=4; n_max=4 ;;
+            absent) shift; n_min=4; n_max=4 ;;
             check) shift; n_min=1; n_max=1 ;;
             *) die_usage ;;
         esac ;;
@@ -374,7 +376,7 @@ matrix)
             out="$(perl "$mx" init "$dir" "$1" "$2" 2>&1)"; rc=$?
             [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
             printf '%s\n' "$out"
-            say_next "after each child run's export-refs: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id>"
+            say_next "after each child run confirms a clause: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id> — or matrix absent … \"<reason>\" when that object has no document for the dimension"
             exit 0 ;;
         bind)
             [[ "$3" =~ ^(r[0-9a-f]{16})/(c[0-9]{2,})$ ]] || die_usage
@@ -405,6 +407,11 @@ matrix)
             printf '%s\n' "$out"
             echo "LOOKUP OK: $brid/$bcid confirmed in $owner"
             exit 0 ;;
+        absent)
+            out="$(perl "$mx" absent "$dir" "$1" "$2" "$3" 2>&1)"; rc=$?
+            [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
+            printf '%s\n' "$out"
+            exit 0 ;;
         check)
             out="$(perl "$mx" check "$dir" 2>&1)"; rc=$?
             if [[ $rc -eq 3 ]]; then
@@ -412,7 +419,7 @@ matrix)
                 total="$(printf '%s\n' "$out" | awk -F'\t' '$1=="gate"{print $3; exit}')"
                 echo "MATRIX GATE: $n of $total cell(s) still empty (object, dimension):"
                 printf '%s\n' "$out" | awk -F'\t' 'NF==2 { printf "    %s  ×  %s\n", $1, $2 }'
-                say_next "bind a confirmed claim into each empty cell: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id> — or list the gaps in the summary report's limitations and leave them empty only with an explicit reason"
+                say_next "bind a confirmed claim: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id> — or mark no document: bash $(sq "$here/research_ctl.sh") matrix absent $(sq "$dir") '<object>' '<dim>' '<reason>'"
                 exit 3
             fi
             [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }

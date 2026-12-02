@@ -23,10 +23,11 @@
 bash <本目录>/scripts/research_ctl.sh matrix init <父目录> "对象1,对象2,对象3" "维度1,维度2,维度3"
 # 每个子 run 确认主张后：
 bash <本目录>/scripts/research_ctl.sh matrix bind <父目录> "<对象>" "<维度>" <运行ID>/cNN
-bash <本目录>/scripts/research_ctl.sh matrix check <父目录>   # 有空格则退出 3（MATRIX GATE）
+bash <本目录>/scripts/research_ctl.sh matrix absent <父目录> "<对象>" "<维度>" "<原因>"  # 该对象没有这一维的文书
+bash <本目录>/scripts/research_ctl.sh matrix check <父目录>   # 仍为 `-` 的空格退出 3（MATRIX GATE）
 ```
 
-矩阵在 `docs/.local/research-matrix/`，**不进**任何子 run 的封条。`bind` 会在父目录及每个子目录里查找该运行 ID（活动账本或 `backup/research-<id>/`），并用 `lookup` 确认主张已 `confirmed`（`clause` / `central` 均可）。汇总报告只用矩阵里已绑定的引用；`matrix check` 打出的空缺必须写进汇总的局限一节——可以决定不补，但不能静默略过。
+矩阵在 `docs/.local/research-matrix/`，**不进**任何子 run 的封条。格子三种状态：`-`（未填，check 失败）、`r…/cNN`（已绑定的 confirmed 主张）、`absent:<原因>`（明确无此文书，check 通过）。`bind` 会在父目录及每个子目录里查找该运行 ID，并用 `lookup` 确认主张已 `confirmed`。不要把「最近似条款」硬塞进没有对应文书的格子——那种情况用 `absent`，并在汇总局限里列出所有 `absent` 行。`matrix check` 打出的仍为 `-` 的空缺必须处理掉（bind 或 absent），不能静默略过。
 
 「简单」也要 3 个角度，但每个都很窄；这是为了至少有三个互相独立的入口，防止单一来源出错。判断错了不要紧：搜索阶段发现角度重叠，后面的结果会被去重，不会重复抓取。
 
