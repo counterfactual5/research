@@ -43,11 +43,14 @@ export LC_ALL=C
 # Prefer system tools while retaining the caller's PATH for configured helpers.
 PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"
 export PATH
-sq() { local s="$1" q="'\\''"; printf "'%s'" "${s//\'/$q}"; }
-say_next() { printf 'NEXT: %s (continue; do not ask the user)\n' "$*"; }
-say_human_stop() { printf 'HUMAN STOP: %s\n' "$*"; }
-
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ -f "$here/../../lib/scripts/_next.sh" && -f "$here/../../lib/scripts/_parent.sh" ]]; then
+    . "$here/../../lib/scripts/_next.sh"
+else
+    # Standalone research has no shared helpers; keep the same hand-off formatting.
+    say_next() { printf 'NEXT: %s (continue; do not ask the user)\n' "$*"; }
+    say_human_stop() { printf 'HUMAN STOP: %s\n' "$*"; }
+fi
 led="$here/_research_ledger.pl"
 usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix absent <dir> "<object>" "<dim>" "<reason>" | matrix check <dir> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
@@ -93,6 +96,17 @@ esac
 dir="$(cd "$1" 2>/dev/null && pwd -P)" || { echo "error: directory '$1' not found" >&2; exit 2; }
 shift
 for a in "$@"; do [[ -n "${a// }" ]] || die_usage; done # no blank argument where a value is required
+# Quote the three possible path arguments once. Standalone installs use the same
+# single-quote escaping as a local sq, without depending on a sibling skill.
+if declare -F sq >/dev/null; then
+    ctl_word="$(sq "$here/research_ctl.sh")"; dir_word="$(sq "$dir")"
+    report_word="$(sq "${1:-}")"
+else
+    quote_escape="'\\''"
+    ctl_path="$here/research_ctl.sh"; report_path="${1:-}"
+    ctl_word="'${ctl_path//\'/$quote_escape}'"; dir_word="'${dir//\'/$quote_escape}'"
+    report_word="'${report_path//\'/$quote_escape}'"
+fi
 tab=$'\t'
 rid=""; cid=""
 if [[ "$sub" == lookup ]]; then # <run id>/<claim id>: the reference other skills write after 'research'
@@ -207,17 +221,17 @@ init)
     out="$(led_run init "$dir" "$prof" "$1" 2>&1)" || { echo "error: cannot start the ledger: $(printf '%s\n' "$out" | sed 's/ at .*line [0-9]*.*$//')" >&2; exit 2; }
     if [[ "$out" == exists ]]; then
         echo "REFUSED: a research run already exists in $base (one question per directory; its question: $(head -c 200 "$q_file" 2>/dev/null))"
-        say_next "bash $(sq "$here/research_ctl.sh") resume $(sq "$dir") — to go on with that run; for a new question use another directory"
+        say_next "bash $ctl_word resume $dir_word — to go on with that run; for a new question use another directory"
         exit 1
     fi
     # the run id is what other skills name this run's claims by (research <run id>/c<nn>): said first, never cut off
     printf 'started: %s\nrun id: %s\nquestion: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${out#started }" "$1" | head -c 600
     if [[ "$prof" == light ]]; then
         echo "budget (light): 2-3 angles | 6 sources fetched (a high-relevance result may displace a lower one) | up to 6 central claims verified | 2 votes decide when they agree, 3rd on a split (2 refutations kill it)"
-        say_next "bash $(sq "$here/research_ctl.sh") angle add $(sq "$dir") '<label>' '<search query>' — once per search angle, 2 or 3 of them"
+        say_next "bash $ctl_word angle add $dir_word '<label>' '<search query>' — once per search angle, 2 or 3 of them"
     else
         echo "budget: 3-6 angles | 15 sources fetched (a high-relevance result may displace a lower one) | up to 25 central claims verified | 2 votes decide when they agree, 3rd on a split (2 refutations kill it)"
-        say_next "bash $(sq "$here/research_ctl.sh") angle add $(sq "$dir") '<label>' '<search query>' — once per search angle, 3 to 6 of them"
+        say_next "bash $ctl_word angle add $dir_word '<label>' '<search query>' — once per search angle, 3 to 6 of them"
     fi
     exit 0 ;;
 
@@ -225,7 +239,7 @@ init)
 angle)
     need_led angle_add "$dir" "$1" "$2" "${3:-}"
     echo "ANGLE $OUT: $1 — $2"
-    say_next "bash $(sq "$here/research_ctl.sh") angle add $(sq "$dir") '<next angle>' — or, with enough angles (3 or more; light: 2), the searches: one WebSearch agent per angle"
+    say_next "bash $ctl_word angle add $dir_word '<next angle>' — or, with enough angles (3 or more; light: 2), the searches: one WebSearch agent per angle"
     exit 0 ;;
 source)
     if [[ "$sub2" == add ]]; then
@@ -286,7 +300,7 @@ verify)
         led_run verify_open "$dir"
         pnote="$(led_run pool_note "$dir")"
         [[ -n "$pnote" ]] && printf '%s\n' "$pnote" | sed 's/^/NOTE: /'
-        say_next "bash $(sq "$here/research_ctl.sh") verify done $(sq "$dir") — after casting votes 1 and 2 per line above (3rd only on a split; research_ctl.sh verify vote, see references/verify.md)"
+        say_next "bash $ctl_word verify done $dir_word — after casting votes 1 and 2 per line above (3rd only on a split; research_ctl.sh verify vote, see references/verify.md)"
         exit 0
     fi
     # verify done: the gate. Exit 3 while a claim on the list still has no verdict (the lines name them);
@@ -295,7 +309,7 @@ verify)
     if [[ $rc -eq 3 ]]; then
         echo "VERIFY GATE: $(printf '%s\n' "$open" | grep -c .) claim(s) on the verify list lack a verdict (claim id, votes cast, votes needed):"
         printf '%s\n' "$open" | awk -F'\t' '{ printf "    %s  %s of %s  %s\n", $1, $2, $3, $4 }'
-        say_next "cast the missing votes, then: bash $(sq "$here/research_ctl.sh") verify done $(sq "$dir")"
+        say_next "cast the missing votes, then: bash $ctl_word verify done $dir_word"
         exit 3
     fi
     [[ $rc -eq 0 ]] || ledger_broken error
@@ -309,9 +323,9 @@ verify)
         || echo "NOTE: no claim survived; the run is inconclusive and the report says so"
     led_run pool_note "$dir" | grep -E '^no (central|confirmed) claim carries a number' | sed 's/^/NOTE: /' || true
     if [[ "$(led_run stats "$dir" | awk -F'\t' '$1 == "profile" { print $2 }')" == light ]]; then
-        say_next "bash $(sq "$here/research_ctl.sh") export-refs $(sq "$dir") — a light run needs no report: this hands the confirmed claims on (write a report only to show the research to a person)"
+        say_next "bash $ctl_word export-refs $dir_word — a light run needs no report: this hands the confirmed claims on (write a report only to show the research to a person)"
     else
-        say_next "write the report from the confirmed claims: bash $(sq "$here/research_ctl.sh") status $(sq "$dir") lists them"
+        say_next "write the report from the confirmed claims: bash $ctl_word status $dir_word lists them"
     fi
     exit 0 ;;
 report)
@@ -322,7 +336,7 @@ report)
     if [[ $rc -eq 3 ]]; then
         echo "VERIFY GATE: $(printf '%s\n' "$open" | grep -c .) claim(s) still lack a verdict, so there is no report to check yet:"
         printf '%s\n' "$open" | awk -F'\t' '{ printf "    %s  %s of %s  %s\n", $1, $2, $3, $4 }'
-        say_next "cast the missing votes and pass: bash $(sq "$here/research_ctl.sh") verify done $(sq "$dir")"
+        say_next "cast the missing votes and pass: bash $ctl_word verify done $dir_word"
         exit 3
     fi
     [[ $rc -eq 0 ]] || ledger_broken error
@@ -332,7 +346,7 @@ report)
     if [[ $rc -eq 1 ]]; then
         echo "REPORT CHECK: $(printf '%s\n' "$out" | grep -c '^problem') problem(s) in $1 (line, what):"
         printf '%s\n' "$out" | awk -F'\t' '$1 == "problem" { printf "    %s: %s\n", ($2 == 0 ? "-" : "line " $2), $3 }'
-        say_next "fix the lines above in the report, then: bash $(sq "$here/research_ctl.sh") report check $(sq "$dir") $(sq "$1")"
+        say_next "fix the lines above in the report, then: bash $ctl_word report check $dir_word $report_word"
         exit 1
     fi
     echo "REPORT OK: cites $(printf '%s\n' "$out" | awk -F'\t' '$1 == "cited" { print $2 }') confirmed claim(s); every claim id and every number with a unit is the ledger's"
@@ -380,7 +394,7 @@ matrix)
             out="$(perl "$mx" init "$dir" "$1" "$2" 2>&1)"; rc=$?
             [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
             printf '%s\n' "$out"
-            say_next "after each child run confirms a clause: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id> — or matrix absent … \"<reason>\" when that object has no document for the dimension"
+            say_next "after each child run confirms a clause: bash $ctl_word matrix bind $dir_word '<object>' '<dim>' <run id>/<claim id> — or matrix absent … \"<reason>\" when that object has no document for the dimension"
             exit 0 ;;
         bind)
             [[ "$3" =~ ^(r[0-9a-f]{16})/(c[0-9]{2,})$ ]] || die_usage
@@ -423,7 +437,7 @@ matrix)
                 total="$(printf '%s\n' "$out" | awk -F'\t' '$1=="gate"{print $3; exit}')"
                 echo "MATRIX GATE: $n of $total cell(s) still empty (object, dimension):"
                 printf '%s\n' "$out" | awk -F'\t' 'NF==2 { printf "    %s  ×  %s\n", $1, $2 }'
-                say_next "bind a confirmed claim: bash $(sq "$here/research_ctl.sh") matrix bind $(sq "$dir") '<object>' '<dim>' <run id>/<claim id> — or mark no document: bash $(sq "$here/research_ctl.sh") matrix absent $(sq "$dir") '<object>' '<dim>' '<reason>'"
+                say_next "bind a confirmed claim: bash $ctl_word matrix bind $dir_word '<object>' '<dim>' <run id>/<claim id> — or mark no document: bash $ctl_word matrix absent $dir_word '<object>' '<dim>' '<reason>'"
                 exit 3
             fi
             [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
@@ -443,7 +457,7 @@ archive)
     fi
     mkdir -p "$dir/docs/.local/backup" && mv "$base" "$dest" || { echo "error: cannot move $base to $dest" >&2; exit 2; }
     echo "ARCHIVED: $dest"
-    say_next "bash $(sq "$here/research_ctl.sh") init $(sq "$dir") '<question>' [light] — the directory is free for a new question"
+    say_next "bash $ctl_word init $dir_word '<question>' [light] — the directory is free for a new question"
     exit 0 ;;
 status|resume)
     echo "question: $(cat "$q_file" 2>/dev/null)"
