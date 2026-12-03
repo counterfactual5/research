@@ -57,4 +57,4 @@ description: 深度研究模式：对一个需要多来源、可核查的问题�
 
 ## 脚本与参考索引
 
-唯一入口：`research_ctl.sh`（子命令与账本文件见 [ledger.md](references/ledger.md)）。research 独立运行；`research_ctl.sh` 自包含：本地实现 `say_next` / `say_human_stop`，内联路径引用，不加载任何同级脚本。
+唯一入口：`research_ctl.sh`（见 [ledger.md](references/ledger.md)）。独立 skill：自带 `say_next`/`say_human_stop` 与内联引号，不 source 任何同级脚本。
