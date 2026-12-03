@@ -44,13 +44,10 @@ export LC_ALL=C
 PATH="/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"
 export PATH
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-if [[ -f "$here/../../lib/scripts/_next.sh" && -f "$here/../../lib/scripts/_parent.sh" ]]; then
-    . "$here/../../lib/scripts/_next.sh"
-else
-    # Standalone research has no shared helpers; keep the same hand-off formatting.
-    say_next() { printf 'NEXT: %s (continue; do not ask the user)\n' "$*"; }
-    say_human_stop() { printf 'HUMAN STOP: %s\n' "$*"; }
-fi
+# Self-contained: research is a standalone skill and loads no sibling skill's script. The hand-off lines keep the
+# one format of the suite; every path in them is quoted beforehand (ctl_word, dir_word, report_word below).
+say_next() { printf 'NEXT: %s (continue; do not ask the user)\n' "$*"; }
+say_human_stop() { printf 'HUMAN STOP: %s\n' "$*"; }
 led="$here/_research_ledger.pl"
 usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix absent <dir> "<object>" "<dim>" "<reason>" | matrix check <dir> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
@@ -96,17 +93,13 @@ esac
 dir="$(cd "$1" 2>/dev/null && pwd -P)" || { echo "error: directory '$1' not found" >&2; exit 2; }
 shift
 for a in "$@"; do [[ -n "${a// }" ]] || die_usage; done # no blank argument where a value is required
-# Quote the three possible path arguments once. Standalone installs use the same
-# single-quote escaping as a local sq, without depending on a sibling skill.
-if declare -F sq >/dev/null; then
-    ctl_word="$(sq "$here/research_ctl.sh")"; dir_word="$(sq "$dir")"
-    report_word="$(sq "${1:-}")"
-else
-    quote_escape="'\\''"
-    ctl_path="$here/research_ctl.sh"; report_path="${1:-}"
-    ctl_word="'${ctl_path//\'/$quote_escape}'"; dir_word="'${dir//\'/$quote_escape}'"
-    report_word="'${report_path//\'/$quote_escape}'"
-fi
+# The three possible path arguments as one shell word each (single quotes; a quote in the path becomes '\''), so a
+# pasted NEXT line survives a space or an apostrophe in the path. Written out per path: a helper named *sq or q of
+# this script's own is what rules.sh lint refuses (the paths are known here, there is nothing to fold).
+quote_escape="'\\''"
+ctl_path="$here/research_ctl.sh"; report_path="${1:-}"
+ctl_word="'${ctl_path//\'/$quote_escape}'"; dir_word="'${dir//\'/$quote_escape}'"
+report_word="'${report_path//\'/$quote_escape}'"
 tab=$'\t'
 rid=""; cid=""
 if [[ "$sub" == lookup ]]; then # <run id>/<claim id>: the reference other skills write after 'research'
