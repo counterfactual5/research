@@ -204,6 +204,16 @@ if [[ "$sub" != matrix ]]; then
     case "$sub" in init|lookup) ;; *) seal_check ;; esac
 fi
 
+register_provider() {
+    local reg="$dir/docs/.local/evidence_providers.tsv" tmp
+    [[ -d "$dir/docs/.local" ]] || return 0
+    tmp="$(mktemp "$dir/docs/.local/.evprov.XXXXXX" 2>/dev/null)" || return 0
+    {
+        [[ ! -f "$reg" ]] || awk -F'\t' '$1 != "research"' "$reg"
+        printf 'research\t%s\n' "$here/research_ctl.sh"
+    } > "$tmp" && mv -f "$tmp" "$reg" || rm -f "$tmp"
+}
+
 # ---- one case for every subcommand: the ledger decides, this prints what it decided
 case "$sub" in
 init)
@@ -217,6 +227,7 @@ init)
         say_next "bash $ctl_word resume $dir_word — to go on with that run; for a new question use another directory"
         exit 1
     fi
+    register_provider
     # the run id is what other skills name this run's claims by (research <run id>/c<nn>): said first, never cut off
     printf 'started: %s\nrun id: %s\nquestion: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${out#started }" "$1" | head -c 600
     if [[ "$prof" == light ]]; then
@@ -345,6 +356,7 @@ report)
     echo "REPORT OK: cites $(printf '%s\n' "$out" | awk -F'\t' '$1 == "cited" { print $2 }') confirmed claim(s); every claim id and every number with a unit is the ledger's"
     exit 0 ;;
 export|export-refs)
+    register_provider
     out="$(led_run "${sub//-/_}" "$dir")"; rc=$?
     if [[ $rc -eq 3 ]]; then
         echo "VERIFY GATE: $(printf '%s' "$out" | cut -f2) claim(s) on the verify list lack a verdict: nothing is exported until research_ctl.sh verify done passes" >&2
@@ -449,6 +461,7 @@ archive)
         exit 1
     fi
     mkdir -p "$dir/docs/.local/backup" && mv "$base" "$dest" || { echo "error: cannot move $base to $dest" >&2; exit 2; }
+    register_provider
     echo "ARCHIVED: $dest"
     say_next "bash $ctl_word init $dir_word '<question>' [light] — the directory is free for a new question"
     exit 0 ;;
