@@ -7,6 +7,7 @@ use strict; use warnings;
 use Digest::MD5;
 use Digest::SHA;
 use File::Temp ();
+use File::Basename ();
 use Cwd ();
 use Encode ();
 
@@ -19,12 +20,104 @@ my %IMP = (central => 0, clause => 1, supporting => 2, tangential => 3);
 
 my $sub = shift or die "usage: _research_ledger.pl <subcommand> …\n";
 
-sub norm_url { # stdin: one URL per line -> each one's dedup key
+sub norm_url { # stdin: one locator per line -> each one's dedup key (a line that is no locator keeps its old key)
     chomp(my @u = <STDIN>);
-    print norm_one($_), "\n" for @u;
+    for (@u) { my $k = eval { loc_key(loc_parts($_)) }; print((defined $k ? $k : norm_one($_)) . "\n") }
     exit 0;
 }
-norm_url() if $sub eq 'norm_url';
+
+# ---- locators: a source is an http(s) page (unchanged), or a local one — a file of a repository at a pinned commit, a
+# file on disk, or an mcp tool call whose page is the snapshot taken for it. The locator sits in the column the URL used
+# to sit in; a trailing #L<start>-L<end> tells a reader where the quote sits and is never part of the dedup key.
+my $LINE_HINT = qr/#L\d+(?:-L\d+)?\z/;
+sub loc_parts { # locator -> { kind => http|repo|file|mcp, … }; a locator that is none of them is refused as before
+    my $u = shift; $u =~ s/^\s+|\s+$//g;
+    my $bare = $u; $bare =~ s/$LINE_HINT//;
+    if ($bare =~ m{^repo:(.*)$}s) {
+        my ($repo, $commit, $path) = $1 =~ m{^(.*)@([0-9a-fA-F]{7,40}):(.+)$}s;
+        die "a repo source must pin a commit (repo:<path>@<commit>:<file>)\n" unless defined $path;
+        die "a repo source must name an absolute repository path (repo:<abs path>@<commit>:<file>)\n" unless $repo =~ m{^/};
+        return { kind => 'repo', repo => $repo, commit => lc $commit, path => $path };
+    }
+    if ($bare =~ m{^file:(.*)$}s) {
+        my $path = $1;
+        die "a file source must name an absolute path (file:<abs path>)\n" unless $path =~ m{^/};
+        return { kind => 'file', path => $path };
+    }
+    if ($bare =~ m{^mcp:(.*)$}s) {
+        my ($server, $tool, $hash) = $1 =~ m{^([^\s/@]+)/([^\s/@]+)@([0-9A-Za-z._-]+)$};
+        die "an mcp source must name its server, tool and arguments hash (mcp:<server>/<tool>@<args-hash>)\n"
+            unless defined $hash;
+        return { kind => 'mcp', server => $server, tool => $tool, hash => $hash };
+    }
+    die "the URL must be a full http(s) address a page can be fetched from, not a description or NONE\n"
+        unless $u =~ m{^https?://[^\s/?#]+\.[^\s/?#]+\S*$}i;
+    { kind => 'http', url => $u }
+}
+sub loc_path { # locator parts -> the path the local quality table is asked about (repo: the path inside the repository)
+    my $p = shift;
+    $p->{kind} eq 'repo' || $p->{kind} eq 'file' ? $p->{path} : undef
+}
+sub loc_key { # locator parts -> its dedup key: http as before; a local one by what it points at, never by its line hint
+    my $p = shift;
+    return norm_one($p->{url}) if $p->{kind} eq 'http';
+    if ($p->{kind} eq 'repo') {
+        my $repo = Cwd::abs_path($p->{repo}) // $p->{repo};
+        my $path = $p->{path}; $path =~ s{^\./}{}; $path =~ s{/+}{/}g; $path =~ s{^/+}{}; $path =~ s{/+$}{};
+        return "repo:$repo\@$p->{commit}:$path";
+    }
+    return 'file:' . (Cwd::abs_path($p->{path}) // $p->{path}) if $p->{kind} eq 'file';
+    "mcp:$p->{server}/$p->{tool}/$p->{hash}"
+}
+# ---- the local quality table: references/local-quality.tsv (pattern<TAB>quality | deny, # comments), data and not code.
+# deny covers the basename whatever the directory; a quality row covers the path (and the basename when it has no /).
+sub local_table {
+    my $tbl = ($ENV{RESEARCH_LOCAL_TABLE} // '') ne '' ? $ENV{RESEARCH_LOCAL_TABLE}
+            : File::Basename::dirname(Cwd::abs_path($0)) . '/../references/local-quality.tsv';
+    open my $th, '<', $tbl or die "the local quality table $tbl is missing: it is part of the research skill\n";
+    my @rows;
+    while (my $l = <$th>) {
+        chomp $l; next if $l =~ /^\s*(?:#|$)/;
+        my ($d, $lv) = split /\t/, $l;
+        next unless defined $lv && length $d && ($lv eq 'deny' || exists $QUAL{$lv});
+        push @rows, [$d, $lv];
+    }
+    close $th; \@rows
+}
+sub glob_re { # a path pattern -> the regex it stands for: **/ may stand for any number of directories, * stops at /
+    my $p = shift; my $re = '';
+    for my $t ($p =~ /(\*\*\/|\*\*|\*|\?|[^*?]+)/g) {
+        if    ($t eq '**/') { $re .= '(?:.*/)?' }
+        elsif ($t eq '**')  { $re .= '.*' }
+        elsif ($t eq '*')   { $re .= '[^/]*' }
+        elsif ($t eq '?')   { $re .= '[^/]' }
+        else                { $re .= quotemeta $t }
+    }
+    qr/\A$re\z/
+}
+sub secret_hit { # path -> the deny pattern its basename is covered by (case-insensitive), or undef
+    my $path = shift; my $b = lc File::Basename::basename($path);
+    for my $r (@{ local_table() }) { next unless $r->[1] eq 'deny'; return $r->[0] if $b =~ glob_re(lc $r->[0]) }
+    undef
+}
+sub local_ceiling { # path -> the worst quality the first pattern covering it allows, or undef when none does
+    my $path = shift;
+    for my $r (@{ local_table() }) {
+        next if $r->[1] eq 'deny';
+        my $re = glob_re($r->[0]);
+        return $r->[1] if $path =~ $re || ($r->[0] !~ m{/} && File::Basename::basename($path) =~ $re);
+    }
+    undef
+}
+sub char_len { # text -> its length in characters: the ledger holds UTF-8 bytes, and a continuation byte is no character
+    my $t = shift;
+    my $n = length($t) - ($t =~ tr/\x80-\xBF//);
+    $n > 0 ? $n : length($t)
+}
+# the connectives that turn a quotation into a conclusion: a clause is the source's own sentence, nothing drawn from it
+my @INFERENCE = ("\xE5\x9B\xA0\xE6\xAD\xA4", "\xE6\x89\x80\xE4\xBB\xA5", "\xE8\xAF\xB4\xE6\x98\x8E", "\xE6\x84\x8F\xE5\x91\xB3\xE7\x9D\x80",
+    "\xE5\x8F\xAF\xE8\xA7\x81", "\xE7\x94\xB1\xE6\xAD\xA4", "\xE6\x8E\xA8\xE5\x87\xBA", "\xE8\xA1\xA8\xE6\x98\x8E", "\xE6\x95\x85\xE8\x80\x8C");
+norm_url() if $sub eq 'norm_url'; # after the locator helpers it uses
 
 # ---- the ledger: TSV files under <dir>/docs/.local/research/, sealed by a digest of all their rows. A run started since
 # run ids exist carries one (run.id) and seals its question with it (seal 'v2:<sha256>'); a run from before that keeps the
@@ -228,12 +321,14 @@ if ($sub eq 'angle_add') { # dir label query rationale -> the id
     put("$B/angles.tsv", $A); rekey($B);
     print "$id\n"; exit 0;
 }
-if ($sub eq 'source_take') { # dir url title angle relevance -> taken <id> | dupe <id> | budget <dropped id>
+if ($sub eq 'source_take') { # dir locator title angle relevance -> taken <id> | dupe <id> | budget <dropped id>
     my ($url, $title, $angle, $rel) = map { clean(shift) } 1 .. 4;
     die "relevance must be high, medium or low\n" unless exists $REL{$rel};
-    die "the URL must be a full http(s) address a page can be fetched from, not a description or NONE\n"
-        unless $url =~ m{^https?://[^\s/?#]+\.[^\s/?#]+\S*$}i;
-    my $key = norm_one($url);
+    my $lp = loc_parts($url); # refuses what is neither an http(s) page nor a local locator
+    my $key = loc_key($lp);
+    if (my $path = loc_path($lp)) {
+        die "$path looks like a secret file; it is never fetched or cached\n" if secret_hit($path);
+    }
     for my $r (@$S) { if ($r->[2] eq $key) { print "dupe $r->[0]\n"; exit 0 } }
     my $id = next_id($S, "s");
     # the budget: MAX_FETCH sources in all; once it is spent only a high-relevance result still gets in,
@@ -267,9 +362,17 @@ if ($sub eq 'source_fetch') { # dir id quality [date] -> records the fetch; a fa
     die "quality must be one of: " . join(' ', sort keys %QUAL) . "\n" unless exists $QUAL{$q};
     my ($s) = grep { $_->[0] eq $id } @$S or die "no source $id\n";
     die "source $id was dropped for the fetch budget: it is not fetched\n" if ($s->[6] // 'active') eq 'dropped';
-    # the host rule: a page from a user-generated host is no better than the ceiling of its kind, whatever the scout said
-    my $ceil = host_ceiling($s->[2]); my $note = '';
-    if (defined $ceil && $QUAL{$q} < $QUAL{$ceil}) { $note = " (the scout said $q; the host rule caps it at $ceil)"; $q = $ceil }
+    # the host rule: a page from a user-generated host is no better than the ceiling of its kind, whatever the scout said;
+    # a local source is capped by what its path is (source and tests are primary, prose and third-party text secondary)
+    my $lp = loc_parts($s->[1]); my $note = '';
+    if ($lp->{kind} eq 'http') {
+        my $ceil = host_ceiling($s->[2]);
+        if (defined $ceil && $QUAL{$q} < $QUAL{$ceil}) { $note = " (the scout said $q; the host rule caps it at $ceil)"; $q = $ceil }
+    } elsif (my $path = loc_path($lp)) {
+        die "$path looks like a secret file; it is never fetched or cached\n" if secret_hit($path);
+        my $ceil = local_ceiling($path);
+        if (defined $ceil && $QUAL{$q} < $QUAL{$ceil}) { $note = " (the scout said $q; the local rule caps it at $ceil)"; $q = $ceil }
+    }
     @$F = grep { $_->[0] ne $id } @$F;
     push @$F, [$id, $q, clean($date)];
     put("$B/fetch.tsv", $F); rekey($B);
@@ -287,15 +390,23 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
     # every later line); the checksum of the page the quote was found on is kept in the row
     my ($status, $page) = (shift // '', shift // '');
     my ($check, $sha) = ('unchecked', '');
+    my $lp = loc_parts($s->[1]);
+    my $local = $lp->{kind} ne 'http';
+    # an mcp source has no page of its own: the snapshot taken for it is the page its quotes are checked against
+    die "an mcp source needs source snapshot first (research_ctl.sh source snapshot <dir> $sid <file>)\n"
+        if $lp->{kind} eq 'mcp' && !($status =~ /^2\d\d$/ && length $page && -f $page && -s $page);
     die "source $sid answers HTTP $status: the page is gone, so no quote can come from it (research_ctl.sh source fetch <dir> $sid failed)\n"
         if $status =~ /^(?:404|410)$/;
-    my $text = ($status =~ /^2\d\d$/ && length $page && -f $page) ? squash(page_text(slurp($page))) : '';
-    if (length($text) >= 300) { # a page with less text than that is a script shell or a stub: nothing to check against
+    # an http page is text once its markup is gone, and a page with less text than that is a script shell or a stub;
+    # a local file is its own text, and however short it is what it says can be checked
+    my $body = ($status =~ /^2\d\d$/ && length $page && -f $page) ? slurp($page) : '';
+    my $text = $local ? squash($body) : squash(page_text($body));
+    if (length($text) >= ($local ? 1 : 300)) { # a page with less text than that is a script shell or a stub: nothing to check against
         for my $seg (quote_segments($quote)) {
             die "the quote is not on the page of source $sid (checked against the page itself): \"" . substr($seg, 0, 60)
                 . "\" — quote the page, do not paraphrase it\n" if index($text, $seg) < 0;
         }
-        $check = 'ok'; $sha = Digest::MD5::md5_hex(slurp($page));
+        $check = 'ok'; $sha = Digest::MD5::md5_hex($body);
     }
     # a clause is verified by its quote alone (no vote): only a verbatim clause of a primary source whose quote was checked
     # against the page can count, so the rule is decided here, not left to a later reading of the row
@@ -303,6 +414,13 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
         if $imp eq 'clause' && $f->[1] ne 'primary';
     die "a clause claim needs its quote checked against the page (the quote is \"unchecked\": the page could not be read whole): quote the page, or use supporting\n"
         if $imp eq 'clause' && $check ne 'ok';
+    # a clause is the source's own sentence: no inference drawn from it, and no longer than twice the quote it rests on
+    if ($imp eq 'clause') {
+        for my $w (@INFERENCE) {
+            die "a clause claim must not carry an inference ($w); mark it central so it gets voted\n" if index($claim, $w) >= 0;
+        }
+        die "a clause claim must stay close to its quote\n" if char_len($claim) > char_len($quote) * 2;
+    }
     my $id = sprintf 'c%02d', scalar(@$C) + 1;
     push @$C, [$id, $sid, $imp, $claim, $quote, $check, $sha];
     put("$B/claims.tsv", $C); rekey($B);

@@ -12,11 +12,16 @@
 #
 # usage: research_ctl.sh init <dir> "<question>" [standard|light]   light: 3 angles, 6 sources, 6 voted claims, the same rules
 #        research_ctl.sh angle add <dir> "<label>" "<query>" ["<rationale>"]
-#        research_ctl.sh source add <dir> "<url>" "<title>" "<angle>" <high|medium|low>
+#        research_ctl.sh source add <dir> "<locator>" "<title>" "<angle>" <high|medium|low>
+#                                                     a locator is an http(s) URL, or a local one:
+#                                                     repo:<abs path>@<commit>:<path in repo> | file:<abs path> | mcp:<server>/<tool>@<args-hash>
+#                                                     (an optional #L<start>-L<end> at its end says where the quote sits)
 #        research_ctl.sh source fetch <dir> <source id> <primary|secondary|blog|forum|unreliable|failed> ["<date>"]
+#        research_ctl.sh source snapshot <dir> <source id> <file>   the page of an mcp source: the file, copied as it is
 #        research_ctl.sh claim add <dir> <source id> "<claim>" "<quote>" <central|clause|supporting|tangential>
 #        research_ctl.sh verify open <dir>            the claims to verify, one task each
 #        research_ctl.sh verify task <dir> <claim id> <1-3>   the verifier's task text for that claim, from references/verify-task.tpl
+#                                                     (a local source: references/verify-task.local.tpl, no going online, 6 tool calls)
 #        research_ctl.sh verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"]
 #        research_ctl.sh verify done <dir>            the gate: every claim on the list has a verdict
 #        research_ctl.sh report check <dir> <report file>   the report names only what the ledger lets it name
@@ -34,7 +39,8 @@
 # A reference from outside is 'research <run id>/c<nn>': claim ids start again in every run, so a bare c<nn> names nothing
 # that lasts, and an archived run stays readable by its id (lookup reads docs/.local/backup/research-<run id>/ as well).
 # env:  RESEARCH_NO_FETCH=1 skips the page check (every quote stays "unchecked"); RESEARCH_FETCH_CMD=<cmd> replaces
-#       curl: it is called as <cmd> <url> <outfile> and prints the HTTP status (a retry after 403/406 adds a 3rd arg: alt).
+#       curl: it is called as <cmd> <locator> <outfile> and prints the status (a retry after 403/406 adds a 3rd arg: alt).
+#       A locator that is not http(s) is read by scripts/local_fetch.sh (repo:/file:/mcp:, read-only), never by curl.
 #       RESEARCH_VOTER=self|dN|dispatch:dN tags who cast a vote (always written): self = driver; dN = subagent dispatch
 #       receipt; unset = unattested (recorded, never called independent — blank used to mean that and hid forged votes).
 # exit: 0 ok | 1 refused | 2 usage | 3 gate not met | 12 LEDGER TAMPER. bash 3.2, BSD tools, perl; no jq.
@@ -49,7 +55,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 say_next() { printf 'NEXT: %s (continue; do not ask the user)\n' "$*"; }
 say_human_stop() { printf 'HUMAN STOP: %s\n' "$*"; }
 led="$here/_research_ledger.pl"
-usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<url>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix absent <dir> "<object>" "<dim>" "<reason>" | matrix check <dir> | status <dir> | resume <dir>'
+usage='usage: research_ctl.sh init <dir> "<question>" [standard|light] | export <dir> | export-refs <dir> | run <dir> | lookup <dir> <run id>/<claim id> | archive <dir> | angle add <dir> "<label>" "<query>" ["<rationale>"] | source add <dir> "<locator>" "<title>" "<angle>" <high|medium|low> | source fetch <dir> <id> <quality> ["<date>"] | source snapshot <dir> <id> <file> | claim add <dir> <source id> "<claim>" "<quote>" <importance> | verify open|done <dir> | verify task <dir> <claim id> <1-3> | verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"] | report check <dir> <report file> | matrix init <dir> "<objects-csv>" "<dims-csv>" | matrix bind <dir> "<object>" "<dim>" <run id>/<claim id> | matrix absent <dir> "<object>" "<dim>" "<reason>" | matrix check <dir> | status <dir> | resume <dir>'
 die_usage() { echo "$usage" >&2; exit 2; }
 [[ -f "$led" ]] || { echo "error: $led not found next to research_ctl.sh" >&2; exit 2; }
 [[ $# -ge 1 ]] || die_usage
@@ -67,6 +73,7 @@ case "$sub" in
         case "$sub2" in
             add) shift; n_min=5; n_max=5 ;;
             fetch) shift; n_min=3; n_max=4 ;;
+            snapshot) shift; n_min=3; n_max=3 ;;
             *) die_usage ;;
         esac ;;
     claim) [[ "$sub2" == add ]] || die_usage; shift; n_min=5; n_max=5 ;;
@@ -135,10 +142,13 @@ need_led() { # ledger args... -> the output in $OUT, or the run stops: REFUSED, 
     # subshell would swallow the exit, and a refused write would read as a successful one
     run_led "$@" || { echo "REFUSED: $OUT"; exit 1; }
 }
-fetch_once() { # url outfile alt -> the HTTP status of one request; alt=1 is the second header set (the default curl UA + Accept: text/html)
+fetch_once() { # locator outfile alt -> the status of one read; alt=1 is the second header set (the default curl UA + Accept: text/html)
     # --compressed: some sites always return gzip (1f 8b); without it the cache is binary and every quote fails
     if [[ -n "${RESEARCH_FETCH_CMD:-}" ]]; then
         if [[ "$3" == 1 ]]; then "$RESEARCH_FETCH_CMD" "$1" "$2" alt 2>/dev/null; else "$RESEARCH_FETCH_CMD" "$1" "$2" 2>/dev/null; fi
+    elif [[ "$1" != [Hh][Tt][Tt][Pp]://* && "$1" != [Hh][Tt][Tt][Pp][Ss]://* ]]; then
+        # a local locator (repo:/file:/mcp:) is read by local_fetch.sh, never by curl; RESEARCH_SNAPSHOT is the page of an mcp source
+        RESEARCH_SNAPSHOT="${RESEARCH_SNAPSHOT:-}" bash "$here/local_fetch.sh" "$1" "$2" 2>/dev/null
     elif [[ "$3" == 1 ]]; then
         curl -sSL --compressed --max-time 25 -A 'curl/8.4.0' -H 'Accept: text/html' -o "$2" -w '%{http_code}' "$1" 2>/dev/null
     else
@@ -174,6 +184,23 @@ fetch_page() { # url outfile -> prints the HTTP status the page answered ("000" 
     if [[ "$fetch_code" == 403 || "$fetch_code" == 406 ]] && [[ $tries -lt 2 ]]; then fetch_try "$1" "$2" 1; fi
     case "$fetch_code" in 2??) maybe_gunzip "$2" ;; esac
     printf '%s' "$fetch_code"
+}
+file_date() { # file -> its modification date as YYYY-MM-DD (BSD stat, then date -r); nothing when it cannot be read
+    stat -f '%Sm' -t '%Y-%m-%d' "$1" 2>/dev/null || date -r "$1" '+%Y-%m-%d' 2>/dev/null || true
+}
+loc_date() { # locator source id -> the date of the local evidence: the commit's (repo), the file's (file), the snapshot's (mcp)
+    local loc="${1%%#L*}" sid="$2" rest repo commit
+    case "$loc" in
+        repo:*)
+            rest="${loc#repo:}"
+            if [[ "$rest" =~ ^(.*)@([0-9a-fA-F]{7,40}):(.+)$ ]]; then
+                repo="${BASH_REMATCH[1]}"; commit="${BASH_REMATCH[2]}"
+                git -C "$repo" show -s --format=%cs "$commit" 2>/dev/null || true
+            fi ;;
+        file:*) file_date "${loc#file:}" ;;
+        mcp:*) file_date "$base/cache/$sid.page" ;;
+    esac
+    return 0
 }
 ledger_broken() { # none | tamper | error -> the run cannot be read: exit 12. One message, on stderr: the ledger's
     # own die() line never shows, so the reason is said once
@@ -256,14 +283,34 @@ source)
         esac
         exit 0
     fi
+    if [[ "$sub2" == snapshot ]]; then # <source id> <file>: the page of an mcp source, copied as it is
+        loc="$(awk -F'\t' -v s="$1" '$1 == s { print $2 }' "$base/sources.tsv" 2>/dev/null)"
+        [[ -n "$loc" ]] || { echo "REFUSED: no source $1 in $base"; exit 1; }
+        case "$loc" in
+            mcp:*) ;;
+            *) echo "REFUSED: only an mcp source takes a snapshot (source $1 is $loc)"; exit 1 ;;
+        esac
+        [[ -f "$2" && -s "$2" ]] || { echo "REFUSED: the snapshot file '$2' is missing or empty; nothing was written"; exit 1; }
+        mkdir -p "$base/cache" || { echo "error: cannot create $base/cache" >&2; exit 2; }
+        cp "$2" "$base/cache/$1.page" || { echo "error: cannot copy '$2' to $base/cache/$1.page" >&2; exit 2; }
+        printf '200\n' > "$base/cache/$1.status"
+        echo "SNAPSHOT $1: $base/cache/$1.page ($(wc -c < "$base/cache/$1.page" | tr -d ' ') bytes)"
+        say_next "bash $ctl_word source fetch $dir_word $1 <primary|secondary|blog|forum|unreliable|failed> — then claim add; the snapshot is the page its quotes are checked against"
+        exit 0
+    fi
     need_led source_fetch "$dir" "$1" "$2" "${3:-}"; echo "$OUT"; exit 0 ;;
 claim)
     # the quote is checked against the page itself: the page is fetched once per source and kept in cache/ (the
     # claim row keeps its checksum). A fetch that fails for any reason but "the page is gone" leaves the quote unchecked
     quality="$(awk -F'\t' -v s="$1" '$1 == s { print $2 }' "$base/fetch.tsv" 2>/dev/null)"
     page_status=""; page_file=""
+    url="$(awk -F'\t' -v s="$1" '$1 == s { print $2 }' "$base/sources.tsv" 2>/dev/null)"
+    # an mcp source has no page of its own: the snapshot taken for it (source snapshot) is the page its quotes are checked against
+    RESEARCH_SNAPSHOT="$base/cache/$1.page"
+    if [[ "$url" == mcp:* && ! -s "$RESEARCH_SNAPSHOT" ]]; then
+        echo "REFUSED: an mcp source needs source snapshot first (research_ctl.sh source snapshot $dir_word $1 <file>)"; exit 1
+    fi
     if [[ "${RESEARCH_NO_FETCH:-}" != 1 ]]; then
-        url="$(awk -F'\t' -v s="$1" '$1 == s { print $2 }' "$base/sources.tsv" 2>/dev/null)"
         if [[ -n "$url" && -n "$quality" && "$quality" != failed && "$quality" != unreliable ]]; then
             mkdir -p "$base/cache"
             page_file="$base/cache/$1.page"; st_file="$base/cache/$1.status"
@@ -288,15 +335,22 @@ verify)
     fi
     if [[ "$sub2" == task ]]; then # the verifier's task, filled from the ledger: the driver pastes it, never retypes it
         [[ "$1" =~ ^c[0-9]+$ && "$2" =~ ^[1-3]$ ]] || die_usage
-        tpl="$here/../references/verify-task.tpl"
-        [[ -f "$tpl" ]] || { echo "error: $tpl not found" >&2; exit 2; }
         row="$(led_run verify_open "$dir" | awk -F'\t' -v c="$1" '$1 == c { print; exit }')"
         [[ -n "$row" ]] || { echo "REFUSED: $1 is not on the verify list (only central claims within the claim budget are verified)"; exit 1; }
         sid="$(printf '%s' "$row" | cut -f2)"
         qual="$(awk -F'\t' -v s="$sid" '$1 == s { print $2 }' "$base/fetch.tsv" 2>/dev/null)"
-        cap=12; [[ "$qual" == primary && "$(printf '%s' "$row" | cut -f7)" == ok ]] && cap=8 # a primary source whose quote was found on its page needs less looking
-        T_TOOLCAP="$cap" T_QUESTION="$(cat "$q_file")" T_N="$2" T_CID="$1" T_CLAIM="$(printf '%s' "$row" | cut -f4)" \
-        T_URL="$(printf '%s' "$row" | cut -f6)" T_QUALITY="$qual" T_CHECK="$(printf '%s' "$row" | cut -f7)" \
+        url="$(printf '%s' "$row" | cut -f6)"
+        # a local source (repo:/file:/mcp:) gets the local variant: no going online, a fixed cap of 6 tool calls, and the
+        # date of the evidence itself; an http page keeps the web variant and its 8/12 cap
+        tpl="$here/../references/verify-task.tpl"; cap=12
+        case "$url" in
+            [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) [[ "$qual" == primary && "$(printf '%s' "$row" | cut -f7)" == ok ]] && cap=8 ;;
+            *) tpl="$here/../references/verify-task.local.tpl"; cap=6 ;;
+        esac
+        [[ -f "$tpl" ]] || { echo "error: $tpl not found" >&2; exit 2; }
+        ldate="$(loc_date "$url" "$sid")"
+        T_TOOLCAP="$cap" T_DATE="${ldate:-未知}" T_QUESTION="$(cat "$q_file")" T_N="$2" T_CID="$1" T_CLAIM="$(printf '%s' "$row" | cut -f4)" \
+        T_URL="$url" T_QUALITY="$qual" T_CHECK="$(printf '%s' "$row" | cut -f7)" \
         T_QUOTE="$(printf '%s' "$row" | cut -f5)" perl -0pe 's/\{\{(\w+)\}\}/exists $ENV{"T_$1"} ? $ENV{"T_$1"} : "{{$1}}"/ge' "$tpl"
         exit 0
     fi
