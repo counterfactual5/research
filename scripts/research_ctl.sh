@@ -218,6 +218,19 @@ loc_read() { # locator source id -> where the evidence is read locally: the repo
     esac
     return 0
 }
+secret_hit() { # path -> 0 when its basename is a deny row of the local quality table (case-insensitive). The table is the
+    # one list: local_fetch.sh applies the same rows when it reads a page, and a snapshot is the one page that is not read
+    # through it, so it is asked here
+    local p="$1" b pat q
+    b="$(basename "$p" 2>/dev/null)" || return 1
+    b="$(printf '%s' "$b" | tr 'A-Z' 'a-z')"
+    while IFS="$tab" read -r pat q || [[ -n "$pat" ]]; do
+        [[ -n "$pat" && "$pat" != \#* && "$q" == deny ]] || continue
+        pat="$(printf '%s' "$pat" | tr 'A-Z' 'a-z')"
+        case "$b" in $pat) return 0 ;; esac
+    done < "$here/../references/local-quality.tsv"
+    return 1
+}
 ledger_broken() { # none | tamper | error -> the run cannot be read: exit 12. One message, on stderr: the ledger's
     # own die() line never shows, so the reason is said once
     case "$1" in
@@ -306,6 +319,10 @@ source)
             mcp:*) ;;
             *) echo "REFUSED: only an mcp source takes a snapshot (source $1 is $loc)"; exit 1 ;;
         esac
+        # the snapshot becomes the page of a source, so a secret file is refused here as on every other path into cache/.
+        # No table, no decision: without it the snapshot would be the one page that is cached unchecked
+        [[ -f "$here/../references/local-quality.tsv" ]] || { echo "error: the local quality table is missing: a snapshot cannot be checked against it" >&2; exit 2; }
+        secret_hit "$2" && { echo "REFUSED: the snapshot file '$2' looks like a secret file; it is never fetched or cached"; exit 1; }
         [[ -f "$2" && -s "$2" ]] || { echo "REFUSED: the snapshot file '$2' is missing or empty; nothing was written"; exit 1; }
         mkdir -p "$base/cache" || { echo "error: cannot create $base/cache" >&2; exit 2; }
         cp "$2" "$base/cache/$1.page" || { echo "error: cannot copy '$2' to $base/cache/$1.page" >&2; exit 2; }
