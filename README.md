@@ -12,8 +12,10 @@
 放进宿主的 skill 目录，例如：
 
 ```bash
-git clone <本仓库> ~/.agents/skills/research
+git clone https://github.com/counterfactual5/research.git ~/.agents/skills/research
 ```
+
+目录名必须是 `research`：宿主按 skill 名找它，别的 skill 也按这个名字引用它。仓库名与目录名不同时才需要显式指定目标目录，上面这条已经指定了。
 
 也可以软链：`ln -s <克隆路径> ~/.agents/skills/research`。脚本自带 `say_next` / `say_human_stop` 与内联引号，不依赖别的 skill 的脚本。
 
@@ -39,3 +41,7 @@ bash tests/run.sh '=research-ledger'
 ```
 
 测试不联网、不碰钥匙串、不改检出目录；research 从本仓库暂存，不需要别的 skill。
+
+## 许可证
+
+MIT，全文见 [LICENSE](LICENSE)。
