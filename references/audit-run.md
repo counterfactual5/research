@@ -15,6 +15,15 @@
 - [ ] `central` 没有把条件从句、例外、版本限定写丢
 - [ ] 引句 `unchecked` 的主张在局限里点名；下游引用时同样披露
 
+## 本地来源（若用了）
+
+- [ ] 每个 `repo:` 来源钉的是 commit sha（不是分支名），`git -C <仓库> show <commit>:<路径>` 读得到；报告「来源」一节写的是同一个 sha
+- [ ] 每个 `mcp:` 来源都有快照（`cache/<来源编号>.page`），主张的引句是对着快照验的；没有快照的 mcp 来源不该有主张
+- [ ] 账本和 `cache/` 里没有密钥、凭据文件（`.env*`、`*.pem`、`*.key`、`id_rsa*`、`*.p12`、`*.keystore`、`credentials*`、`*cookie*`、`*token*`）
+- [ ] 本地 `clause` 只挂在 `primary` + 引句 `ok` 上，引句不少于 40 个字符（按字符计），主张紧贴引句、没有推论
+- [ ] `fetch.tsv` 里的实际档位与 [local-quality.tsv](local-quality.tsv) 一致：被压到 `secondary` 的 README、docs 没有被当成 `primary` 用
+- [ ] 核验任务文本里「来源文件（本地可读）」那一行的路径与来源定位符对得上（mcp 是 `cache/<编号>.page`），核验者没有去上网
+
 ## 矩阵（若用了）
 
 - [ ] `matrix check` 无空格 `-`；刻意无文档的格子是 `absent:<理由>`，不是硬绑一条勉强相关的主张
@@ -28,7 +37,7 @@
 
 ## 轻量复测
 
-改动投票人 / 独立性语义后，至少跑：
+改动投票人 / 独立性语义、或本地来源的规则之后，至少跑：
 
 ```bash
 bash tests/run.sh '=research-ledger'

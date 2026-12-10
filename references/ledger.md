@@ -1,6 +1,6 @@
 本文件只讲 research 的账本：有哪些文件、每个字段是什么、脚本在什么情况下拒绝；怎么读写账本见 [SKILL.md](../SKILL.md)。
 
-目录：[位置与文件](#位置与文件) · [字段](#字段) · [拒绝与放行](#拒绝与放行) · [封条与篡改](#封条与篡改) · [枚举矩阵](#枚举矩阵) · [给别的 skill 用](#给别的-skill-用)
+目录：[位置与文件](#位置与文件) · [字段](#字段) · [本地来源](#本地来源) · [拒绝与放行](#拒绝与放行) · [封条与篡改](#封条与篡改) · [枚举矩阵](#枚举矩阵) · [给别的 skill 用](#给别的-skill-用)
 
 ## 位置与文件
 
@@ -15,7 +15,7 @@
 | `claims.tsv` | 一条主张 | `claim add` |
 | `votes.tsv` | 一票 | `verify vote` |
 | `profile.tsv` | 运行档（空 = standard；`light` 一行） | `init` |
-| `cache/` | `claim add` 时取回的来源页面和状态码 | `claim add` |
+| `cache/` | `claim add` 时取回的来源页面和状态码；mcp 来源的快照 | `claim add` / `source snapshot` |
 | `.key` | 封条 | 每次写入后自动更新 |
 | `plan.md` | 取舍与假设 | 驱动者手写，不在封条范围内 |
 
@@ -28,6 +28,7 @@
 **`sources.tsv`**：`编号` `URL` `去重键` `标题` `角度` `相关度` `状态`
 
 - 编号形如 `s01`，只增不减。被预算挤掉的来源保留原行，编号不会分给别的来源
+- 第二列放**定位符**：网页是完整的 http(s) 地址，本地来源是 `repo:` / `file:` / `mcp:` 定位符（见 [本地来源](#本地来源)）。列没有加，类型由前缀推断
 - 去重键由脚本算，驱动者不填
 - 状态：`active`（要抓）或 `dropped`（被更相关的结果挤掉，不抓）
 
@@ -35,7 +36,7 @@
 
 **`claims.tsv`**：`编号` `来源编号` `重要性` `主张` `引句` `引句核对` `页面校验和`
 
-- 引句核对：`ok`（`claim add` 时脚本对着原页面验过，校验和是那一版页面的）或 `unchecked`（页面取不到或文字太少，没验成）。旧账本只有前五列，读作 `unchecked`
+- 引句核对：`ok`（`claim add` 时脚本对着原页面验过，校验和是那一版页面的）或 `unchecked`（页面取不到或文字太少，没验成）。本地来源对着的是那个 commit 里的文件、磁盘上那个文件，或 mcp 的快照。旧账本只有前五列，读作 `unchecked`
 - 页面缓存在 `cache/<来源编号>.page`，状态码在 `cache/<来源编号>.status`；缓存不在封条范围内，行里的校验和才是凭据
 
 **`votes.tsv`**：`主张编号` `票号` `结论` `把握` `证据` `反方来源` `投票人`
@@ -54,6 +55,34 @@
 
 值里的制表符和换行会被换成空格，所以一条值再长也只占一行。
 
+## 本地来源
+
+来源不只有网页：仓库里钉住某个 commit 的一个文件、磁盘上的一个文件、一次 MCP 工具调用的结果都能入账。**定位符放在原 URL 那一列，不加列**，类型由前缀推断：
+
+| 前缀 | 写法 | 脚本怎么读它 |
+|---|---|---|
+| `repo:` | `repo:<仓库绝对路径>@<commit>:<仓库内路径>` | `git -C <仓库> show <commit>:<路径>`：不 checkout，不动工作区 |
+| `file:` | `file:<文件绝对路径>` | 直接读那个文件 |
+| `mcp:` | `mcp:<server>/<tool>@<args-hash>` | 没有自己的页面：`source snapshot` 存下的快照就是它的页面 |
+
+- repo 来源**必须钉 commit**（缺了报 `REFUSED: a repo source must pin a commit`），仓库路径和 file 路径都必须是绝对路径
+- 定位符末尾可以带 `#L<起>-L<止>`，告诉读者引句在哪几行：它只是提示，**不进去重键**，同一个文件换一个行范围仍是同一个来源
+- 去重键：repo = 仓库 realpath + commit + 规范化后的仓库内相对路径；file = 文件 realpath；mcp = `<server>/<tool>/<args-hash>`；http 的键逐字不变。重复照旧报 `NOTE: dupe sNN`
+
+mcp 来源要先存快照才能加主张：
+
+```bash
+bash <本目录>/scripts/research_ctl.sh source snapshot <目录> <来源编号> <文件>
+```
+
+只许 mcp 来源用（别的来源报 `REFUSED: only an mcp source takes a snapshot`），文件缺失或为空会被拒。成功时把文件**原样复制**成 `cache/<来源编号>.page`、状态码写 `200`，引句就对着这份快照校验；没有快照的 mcp 来源 `claim add` 直接拒绝（`RESEARCH_NO_FETCH=1` 也要有快照）。
+
+取页：本地定位符由 `scripts/local_fetch.sh` 只读取回，不联网。状态只有四种：`200` 读到了、`404` 没有这个文件 / commit / 快照、`403` 是密钥文件（什么都不写）、`000` 定位符写错或读不出。
+
+质量封顶：数据表 [local-quality.tsv](local-quality.tsv)（改表即可增删，不用改脚本）在 `source fetch` 时按路径压档，语义与 host-ceiling 相同——**封顶不抬档**：表里的 `primary` 行在现有档位下等价于不压档，只有 `secondary` 行和 `deny` 行改变结果；只对 repo / file 生效，mcp 不压档。`deny` 行（密钥、凭据）命中就在 `source add` 拒绝，账本和缓存里都不会有它。
+
+本地来源的页面文字下限是 1 个字符（http 要 300），所以一个 20 字符的桩文件也能通过引句校验。正因为如此，本地 `clause` 的引句另有 40 字符下限（按字符计，不按字节），见下表。
+
 ## 拒绝与放行
 
 写入被拒绝时退出 1，并打印 `REFUSED:` 加原因。**拒绝不是失败**，账本没有被改动，照提示做下一步即可。账本不可信或不存在不在此列：那是退出 12，见下文「封条与篡改」。
@@ -71,17 +100,26 @@
 | 票号已用过 | `REFUSED: vote N on cNN is already recorded` | 1 | 用另一个票号 |
 | 给排在清单之外的主张投票 | `REFUSED: claim cNN is beyond the claim budget` | 1 | 不投；它是 `unvetted`，报告局限里写明 |
 | 主张回显对不上 / 太短 | `REFUSED: the echo does not match claim cNN` | 1 | 这票属于别的主张，改记到它的主张名下 |
-| 来源不是完整的 http(s) 地址 | `REFUSED: the URL must be a full http(s) address` | 1 | 搜索结果没有 URL 就不入账 |
+| 来源定位符既不是完整的 http(s) 地址，也不是合法的本地定位符 | `REFUSED: the URL must be a full http(s) address` | 1 | 搜索结果没有 URL 就不入账；本地来源照 [本地来源](#本地来源) 的三种写法 |
+| repo 来源没钉 commit | `REFUSED: a repo source must pin a commit` | 1 | 补上 `@<commit>`，用 `git rev-parse HEAD` 取 |
+| 路径像密钥文件 | `REFUSED: <路径> looks like a secret file; it is never fetched or cached` | 1 | 换来源；账本和缓存里都不会有它 |
+| mcp 来源没有快照就加主张 | `REFUSED: an mcp source needs source snapshot first` | 1 | 先 `source snapshot <目录> <编号> <文件>` |
+| 快照文件缺失或为空 / 来源不是 mcp | `REFUSED: the snapshot file … is missing or empty` / `REFUSED: only an mcp source takes a snapshot` | 1 | 换一个非空文件；只有 mcp 来源存快照 |
+| `clause` 的来源不是 `primary` | `REFUSED: a clause claim comes from a primary source only` | 1 | 用 `supporting`，或改成 `central` 让它被投票 |
+| `clause` 的引句没验成（`unchecked`） | `REFUSED: a clause claim needs its quote checked against the page` | 1 | 引页面原文，或用 `supporting` |
+| `clause` 主张带推论连接词 | `REFUSED: a clause claim must not carry an inference` | 1 | 标 `central`，让它被投票 |
+| `clause` 主张超过引句的两倍长 | `REFUSED: a clause claim must stay close to its quote` | 1 | 拆短，或标 `central` |
+| 本地来源的 `clause` 引句短于 40 个字符 | `REFUSED: a clause claim from a local source needs a quote of at least 40 characters` | 1 | 引整句（按字符计，中文一个字算一个），或标 `central` |
 | 引文不在来源页面上 | `REFUSED: the quote is not on the page of source sNN` | 1 | 重新抓页面，照原文引，不要转述 |
 | 来源页面答 404 / 410 | `REFUSED: … the page is gone` | 1 | `source fetch <目录> <编号> failed`，这个来源不出主张 |
 | 证据为空 | 退出 2（用法错误） | 2 | 补上具体理由 |
 | 参数个数或取值不对 | 用法说明 | 2 | 对照用法改 |
 
-去重的规则：主机名、路径、查询串都不分大小写，去掉 `www.`、端口号、末尾斜杠，去掉 `utm_*`、`gclid`、`fbclid`、`msclkid` 这些追踪参数，忽略 `#` 之后的部分。这比多数服务器实际需要的更严格，是有意的：同一个页面以两种写法被抓两遍，会变成两个来源、两套主张。
+去重的规则：主机名、路径、查询串都不分大小写，去掉 `www.`、端口号、末尾斜杠，去掉 `utm_*`、`gclid`、`fbclid`、`msclkid` 这些追踪参数，忽略 `#` 之后的部分。这比多数服务器实际需要的更严格，是有意的：同一个页面以两种写法被抓两遍，会变成两个来源、两套主张。本地来源按它指向的东西去重（仓库 realpath + commit + 规范化相对路径、文件 realpath、mcp 的 server/tool/args-hash），行号提示 `#L…` 不参与。
 
 `status` 的 `quant_central` 数主张文本含「数字+单位」的 `central` 主张（与 `report check` 同一套数字识别）；它为 0、账本里**至少有一条 `central`**、且已有 `confirmed` 时 `pool_note` 给一句 NOTE，提示补搜检查点（只数结构，不判断意图）。纯 `clause` 确认、没有 `central` 的跑（文本横评常见）不打这条 NOTE。`quant_confirmed` 数其中已确认的：有定量主张、但没有一条活过核验（例如官方营销倍数被反驳）时同样给 NOTE，`verify done` 也会打印——这时报告里的数字都是未核验旁证。
 
-页面校验用 `curl --compressed` 取页面（自动解压 gzip；若缓存仍以 `1f 8b` 开头，脚本再 `gzip -dc` 一次）。`RESEARCH_NO_FETCH=1` 跳过校验（所有引句记为 `unchecked`，无网络环境用）；`RESEARCH_FETCH_CMD=<命令>` 换掉 curl（以 `<命令> <url> <输出文件>` 调用，标准输出打印 HTTP 状态码，测试用）。页面答 403 或 406（有的站拒绝浏览器式 UA 或没有 `Accept`）时，只读地换一套头（`curl/8.4.0` UA + `Accept: text/html`）重试一次，超时不变、不重试第三次；请求没完成（状态码 `000`：连接被重置、TLS 或 HTTP/2 帧错误、超时；或响应头已到、正文没传完——curl 非零退出，哪怕它打印的是 `200`）时用同一套头重试一次，两次都没完成才把引句记为 `unchecked`，没传完的状态码也不进缓存；换 `RESEARCH_FETCH_CMD` 时换头重试以第三个参数 `alt` 调用。
+页面校验用 `curl --compressed` 取页面（自动解压 gzip；若缓存仍以 `1f 8b` 开头，脚本再 `gzip -dc` 一次）。本地定位符（`repo:` / `file:` / `mcp:`）不走 curl，由 `scripts/local_fetch.sh` 只读取回。`RESEARCH_NO_FETCH=1` 跳过校验（所有引句记为 `unchecked`，无网络环境用）；`RESEARCH_FETCH_CMD=<命令>` 换掉 curl（以 `<命令> <url> <输出文件>` 调用，标准输出打印 HTTP 状态码，测试用）。这两个开关对本地定位符同样生效：设了 `RESEARCH_FETCH_CMD` 就由它取页，本地路径不再走 `local_fetch.sh`；`RESEARCH_NO_FETCH=1` 时本地引句也记 `unchecked`（因而 `clause` 会被拒），但 mcp 来源仍然必须有快照。页面答 403 或 406（有的站拒绝浏览器式 UA 或没有 `Accept`）时，只读地换一套头（`curl/8.4.0` UA + `Accept: text/html`）重试一次，超时不变、不重试第三次；请求没完成（状态码 `000`：连接被重置、TLS 或 HTTP/2 帧错误、超时；或响应头已到、正文没传完——curl 非零退出，哪怕它打印的是 `200`）时用同一套头重试一次，两次都没完成才把引句记为 `unchecked`，没传完的状态码也不进缓存；换 `RESEARCH_FETCH_CMD` 时换头重试以第三个参数 `alt` 调用。
 
 预算：最多抓 15 个有效来源（`failed` / `unreliable` 不占名额，方便补搜），最多核验 25 条 `central` 主张。核验哪 25 条由脚本排序决定，先按重要性再按来源质量，驱动者不能指定。这份清单只有一份：`verify open` 列出的就是 `verify done` 要的，`export` 和 `resume` 也读它。
 
@@ -135,7 +173,7 @@ HUMAN STOP: there is no research run in <目录>
 |---|---|
 | 1 | 主张编号 `cNN` |
 | 2 | 来源编号 |
-| 3 | 来源 URL |
+| 3 | 来源定位符（网页是 URL，本地是 `repo:` / `file:` / `mcp:`） |
 | 4 | 来源质量 |
 | 5 | 引句核对：`ok` 或 `unchecked` |
 | 6 | 独立性：`attested`（票均带 `dispatch:dN`）、`self`（全是驱动者自投）、`mixed`（自投与派发回执混用）、`unattested`（至少一票无回执；旧空列也归此） |
