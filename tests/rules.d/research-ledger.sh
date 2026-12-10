@@ -29,7 +29,7 @@ if want research-ledger; then
 group "research-ledger: the URL dedup key, the fetch budget, the vote rules, the verify gate and the seal are the script's"
 need_skill research
 
-# init registers research as a neutral evidence provider: the contract lib's parent handoff reads that file
+# init registers research as a neutral evidence provider: a consumer finds this skill by name through that file
 rs_ep="$tmp_root/ep/project"; mkdir -p "$rs_ep"
 run env RESEARCH_NO_FETCH=1 bash "$(rs_ctl)" init "$rs_ep" "contract provider check" light
 expect_rc "init registers the neutral evidence provider" 0
@@ -45,7 +45,7 @@ mkdir -p "$rs_alone_proj" "$tmp_root/alone/empty"
 rs_alone_ctl="$(cd "$rs_alone/scripts" && pwd -P)/research_ctl.sh"
 rs_alone_proj="$(cd "$rs_alone_proj" && pwd -P)"
 rs_alone_empty="$(cd "$tmp_root/alone/empty" && pwd -P)"
-expect_nofile "standalone installation has no sibling library" "$tmp_root/alone/lib"
+expect_eq "standalone installation has no sibling skill" "$(cd "$tmp_root/alone" && ls -A | LC_ALL=C sort | tr '\n' ' ')" "empty project's space research "
 run bash "$rs_alone_ctl" init "$rs_alone_proj" q
 expect_rc "standalone init exits 0" 0
 rs_quote="'\\''"; rs_quoted="${rs_alone_proj//\'/$rs_quote}"

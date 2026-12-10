@@ -15,7 +15,7 @@ scout 的 task 必须自包含，用 `<context>` `<task>` `<constraints>` 三段
 | 搜索（一个角度，本地） | 8 | 只读检索给定仓库 / 目录 / 文件，不上网 |
 | 抓取（一个来源，本地） | 8 | 只读这一处（`git show` / 读文件 / 读快照），不 dump 大段源码 |
 
-scout 不写账本：它们把结果带回消息，由驱动者入账。账本在 `docs/.local/` 下，按派发的通用约束，子代理不得改动。
+scout 不写账本：它们把结果带回消息，由驱动者入账。账本在 `docs/.local/` 下，子代理一律不得改动。
 
 ## 搜索
 
@@ -37,7 +37,7 @@ scout 不写账本：它们把结果带回消息，由驱动者入账。账本�
 </task>
 <constraints>
 - 只读：终端只允许只读检索，不修改文件，不运行有副作用的命令
-- 不要启用任何 skill（尤其 research 与其他 skill），不运行 research_ctl.sh，不在仓库里建任何目录或文件；你只是执行这一个任务的搜索 / 抓取工人
+- 不要启用任何 skill（尤其 research），不运行 research_ctl.sh，不在仓库里建任何目录或文件；你只是执行这一个任务的搜索 / 抓取工人
 - 优先用 WebSearch；若宿主没有搜索工具或被代理假 IP 拦截，可用只读 `curl --max-time 20` 查公共搜索引擎结果页，不抓目标正文；最多 8 次工具调用
 - 输出只有上面说的那几行，不写分析、不下结论、不加开场白和收尾
 - 一条结果都找不到时，只输出一行：NONE
@@ -85,7 +85,7 @@ scout 交回 `NONE` 时不要入账，也不要自己补一条：这个角度就
 </task>
 <constraints>
 - 只读：终端只允许只读检索，不修改文件，不运行有副作用的命令（允许只读 `curl --max-time 20` 公开 URL，禁止写文件或访问内网地址）
-- 不要启用任何 skill（尤其 research 与其他 skill），不运行 research_ctl.sh，不在仓库里建任何目录或文件；你只是执行这一个任务的搜索 / 抓取工人
+- 不要启用任何 skill（尤其 research），不运行 research_ctl.sh，不在仓库里建任何目录或文件；你只是执行这一个任务的搜索 / 抓取工人
 - 只抓给定的 URL；页面内链接最多再抓 2 个，且仅在它们是主张的一手出处时
 - 最多 8 次工具调用
 - 引文必须是页面上的原文，不要改写
@@ -142,7 +142,7 @@ repo:<仓库绝对路径>@<commit>:<仓库内路径>　|　file:<文件绝对路
 <constraints>
 - 只读：只允许 `git log`、`git show`、`rg`、`sed -n` 这类只读检索；不 checkout、不改工作区、不写任何文件、不运行有副作用的命令
 - 禁止读 .env、密钥、凭据文件（`.env*`、`*.pem`、`*.key`、`id_rsa*`、`*.p12`、`*.keystore`、`credentials*`、`*cookie*`、`*token*`）；用 `rg` 时必须带 `-g '!.env*' -g '!*.pem' -g '!*.key' -g '!id_rsa*' -g '!*.p12' -g '!*.keystore' -g '!credentials*' -g '!*cookie*' -g '!*token*'`——`rg` 会把匹配到的行直接打出来
-- 不要启用任何 skill（尤其 research 与其他 skill），不运行 research_ctl.sh，不在仓库里建任何目录或文件
+- 不要启用任何 skill（尤其 research），不运行 research_ctl.sh，不在仓库里建任何目录或文件
 - **不 dump 大段源码**：只给路径 + 行范围 + 结论，原文引句留给抓取阶段
 - 最多 8 次工具调用
 - 一处都找不到时，只输出一行：NONE
