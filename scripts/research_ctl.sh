@@ -21,7 +21,8 @@
 #        research_ctl.sh claim add <dir> <source id> "<claim>" "<quote>" <central|clause|supporting|tangential>
 #        research_ctl.sh verify open <dir>            the claims to verify, one task each
 #        research_ctl.sh verify task <dir> <claim id> <1-3>   the verifier's task text for that claim, from references/verify-task.tpl
-#                                                     (a local source: references/verify-task.local.tpl, no going online, 6 tool calls)
+#                                                     (a local source: references/verify-task.local.tpl, no going online, 6 tool calls,
+#                                                     and the local path its evidence is read from)
 #        research_ctl.sh verify vote <dir> <claim id> "<claim echo>" <1-3> <refuted|upheld|unverifiable> <high|medium|low> "<evidence>" ["<counter source>"]
 #        research_ctl.sh verify done <dir>            the gate: every claim on the list has a verdict
 #        research_ctl.sh report check <dir> <report file>   the report names only what the ledger lets it name
@@ -202,6 +203,21 @@ loc_date() { # locator source id -> the date of the local evidence: the commit's
     esac
     return 0
 }
+loc_read() { # locator source id -> where the evidence is read locally: the repository at its commit (repo:), the file
+    # (file:), the snapshot that is the page of an mcp source (mcp:). A verifier may read nothing but what the task names,
+    # so a local source without a path here can only be answered "unverifiable"
+    local loc="${1%%#L*}" sid="$2" rest
+    case "$loc" in
+        repo:*)
+            rest="${loc#repo:}"
+            if [[ "$rest" =~ ^(.*)@([0-9a-fA-F]{7,40}):(.+)$ ]]; then
+                printf '%s@%s:%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+            fi ;;
+        file:*) printf '%s' "${loc#file:}" ;;
+        mcp:*) printf '%s' "$base/cache/$sid.page" ;;
+    esac
+    return 0
+}
 ledger_broken() { # none | tamper | error -> the run cannot be read: exit 12. One message, on stderr: the ledger's
     # own die() line never shows, so the reason is said once
     case "$1" in
@@ -349,8 +365,9 @@ verify)
         esac
         [[ -f "$tpl" ]] || { echo "error: $tpl not found" >&2; exit 2; }
         ldate="$(loc_date "$url" "$sid")"
+        lpath="$(loc_read "$url" "$sid")"
         T_TOOLCAP="$cap" T_DATE="${ldate:-未知}" T_QUESTION="$(cat "$q_file")" T_N="$2" T_CID="$1" T_CLAIM="$(printf '%s' "$row" | cut -f4)" \
-        T_URL="$url" T_QUALITY="$qual" T_CHECK="$(printf '%s' "$row" | cut -f7)" \
+        T_URL="$url" T_QUALITY="$qual" T_CHECK="$(printf '%s' "$row" | cut -f7)" T_LOCALPATH="$lpath" \
         T_QUOTE="$(printf '%s' "$row" | cut -f5)" perl -0pe 's/\{\{(\w+)\}\}/exists $ENV{"T_$1"} ? $ENV{"T_$1"} : "{{$1}}"/ge' "$tpl"
         exit 0
     fi

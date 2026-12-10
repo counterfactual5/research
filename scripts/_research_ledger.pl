@@ -17,6 +17,10 @@ my %ON_LIST; # claim id => 1 for the claims on the verify list
 my %REL = (high => 0, medium => 1, low => 2);
 my %QUAL = (primary => 0, secondary => 1, blog => 2, forum => 3, unreliable => 4, failed => 4);
 my %IMP = (central => 0, clause => 1, supporting => 2, tangential => 3);
+# A clause of a local source is confirmed by its quote alone: nobody votes on it, so the quote has to carry its own
+# context. A local file may be a one-line stub (http needs 300 characters of page), hence the floor on the quote itself.
+# Characters, not bytes (char_len). An http page keeps its old rule: a single short sentence there may still be a clause.
+my $LOCAL_CLAUSE_MIN_QUOTE = 40;
 
 my $sub = shift or die "usage: _research_ledger.pl <subcommand> …\n";
 
@@ -416,6 +420,10 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
         if $imp eq 'clause' && $check ne 'ok';
     # a clause is the source's own sentence: no inference drawn from it, and no longer than twice the quote it rests on
     if ($imp eq 'clause') {
+        die "a clause claim from a local source needs a quote of at least $LOCAL_CLAUSE_MIN_QUOTE characters (this one has "
+            . char_len($quote) . "): nobody votes on a clause, so its quote must stand on its own against a reading out of "
+            . "context — quote the whole sentence, or mark the claim central so it gets voted\n"
+            if $local && char_len($quote) < $LOCAL_CLAUSE_MIN_QUOTE;
         for my $w (@INFERENCE) {
             die "a clause claim must not carry an inference ($w); mark it central so it gets voted\n" if index($claim, $w) >= 0;
         }
