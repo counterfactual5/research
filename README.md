@@ -1,7 +1,5 @@
 # research
 
-[![ci](https://github.com/counterfactual5/research/actions/workflows/ci.yml/badge.svg)](https://github.com/counterfactual5/research/actions/workflows/ci.yml)
-
 给 coding agent 用的「多来源核查研究」skill：对一个需要多来源、可核查的问题走完 拆角度 → 搜索 → 抓取 → 核验 → 报告。每条主张通不通过由脚本计票，而不是靠驱动者自觉。
 
 - 账本在目标项目的 `docs/.local/research/`，账本本身只由 `scripts/research_ctl.sh` 写；手改封条罩住的八个账本文件会被判为篡改（退出 12）。
@@ -47,8 +45,11 @@ bash scripts/research_ctl.sh init <项目目录> "<问题原话>" light   # 轻�
 ## 测试
 
 ```bash
-bash tests/run.sh '=research-ledger'
+bash tests/run.sh                      # 全部组
+bash tests/run.sh '=research-ledger'  # 只跑一组
 ```
+
+组名：`research-ledger`（账本、计票、封条、报告检查）、`research-ledger-gates`（引句核对、投票独立性、路径归一）、`research-matrix-gates`（矩阵门禁）。
 
 测试不联网、不碰钥匙串、不改检出目录；research 从本仓库暂存，不需要别的 skill。
 
