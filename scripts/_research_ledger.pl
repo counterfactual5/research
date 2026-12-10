@@ -34,14 +34,33 @@ sub norm_url { # stdin: one locator per line -> each one's dedup key (a line tha
 # file on disk, or an mcp tool call whose page is the snapshot taken for it. The locator sits in the column the URL used
 # to sit in; a trailing #L<start>-L<end> tells a reader where the quote sits and is never part of the dedup key.
 my $LINE_HINT = qr/#L\d+(?:-L\d+)?\z/;
+# the path of a repo source is normalised before it names anything: one file must not be two sources (two budget
+# slots, two sets of claims) because it was written two ways. A path that climbs above the repository root names a
+# file that is not in the repository, and is refused
+sub norm_repo_path { # a path inside a repository -> the same path with its . and .. segments resolved
+    my $p = shift;
+    my @out;
+    for my $seg (split m{/+}, $p) {
+        next if $seg eq '' || $seg eq '.';
+        if ($seg eq '..') {
+            die "a repo source must name a path inside the repository (repo:<abs path>@<commit>:<file>): the path climbs above the repository root\n"
+                unless @out;
+            pop @out;
+            next;
+        }
+        push @out, $seg;
+    }
+    join('/', @out)
+}
 sub loc_parts { # locator -> { kind => http|repo|file|mcp, … }; a locator that is none of them is refused as before
     my $u = shift; $u =~ s/^\s+|\s+$//g;
+    my ($hint) = $u =~ m{($LINE_HINT)}; # the line range stays in the locator: it tells a reader where the quote sits
     my $bare = $u; $bare =~ s/$LINE_HINT//;
     if ($bare =~ m{^repo:(.*)$}s) {
         my ($repo, $commit, $path) = $1 =~ m{^(.*)@([0-9a-fA-F]{7,40}):(.+)$}s;
         die "a repo source must pin a commit (repo:<path>@<commit>:<file>)\n" unless defined $path;
         die "a repo source must name an absolute repository path (repo:<abs path>@<commit>:<file>)\n" unless $repo =~ m{^/};
-        return { kind => 'repo', repo => $repo, commit => lc $commit, path => $path };
+        return { kind => 'repo', repo => $repo, commit => lc $commit, path => norm_repo_path($path), hint => $hint // '' };
     }
     if ($bare =~ m{^file:(.*)$}s) {
         my $path = $1;
@@ -67,8 +86,9 @@ sub loc_key { # locator parts -> its dedup key: http as before; a local one by w
     return norm_one($p->{url}) if $p->{kind} eq 'http';
     if ($p->{kind} eq 'repo') {
         my $repo = Cwd::abs_path($p->{repo}) // $p->{repo};
-        my $path = $p->{path}; $path =~ s{^\./}{}; $path =~ s{/+}{/}g; $path =~ s{^/+}{}; $path =~ s{/+$}{};
-        return "repo:$repo\@$p->{commit}:$path";
+        # the path in the repository is normalised (its . and .. segments resolved): the key must name the file, not
+        # the way it was written, or one file would be two sources and two budgets
+        return "repo:$repo\@$p->{commit}:" . norm_repo_path($p->{path});
     }
     return 'file:' . (Cwd::abs_path($p->{path}) // $p->{path}) if $p->{kind} eq 'file';
     "mcp:$p->{server}/$p->{tool}/$p->{hash}"
@@ -118,9 +138,6 @@ sub char_len { # text -> its length in characters: the ledger holds UTF-8 bytes,
     my $n = length($t) - ($t =~ tr/\x80-\xBF//);
     $n > 0 ? $n : length($t)
 }
-# the connectives that turn a quotation into a conclusion: a clause is the source's own sentence, nothing drawn from it
-my @INFERENCE = ("\xE5\x9B\xA0\xE6\xAD\xA4", "\xE6\x89\x80\xE4\xBB\xA5", "\xE8\xAF\xB4\xE6\x98\x8E", "\xE6\x84\x8F\xE5\x91\xB3\xE7\x9D\x80",
-    "\xE5\x8F\xAF\xE8\xA7\x81", "\xE7\x94\xB1\xE6\xAD\xA4", "\xE6\x8E\xA8\xE5\x87\xBA", "\xE8\xA1\xA8\xE6\x98\x8E", "\xE6\x95\x85\xE8\x80\x8C");
 norm_url() if $sub eq 'norm_url'; # after the locator helpers it uses
 
 # ---- the ledger: TSV files under <dir>/docs/.local/research/, sealed by a digest of all their rows. A run started since
@@ -309,12 +326,11 @@ sub squash { # text -> the form two spellings of one sentence share: lower case,
     $t =~ s/[\s*`_#>|\\"']+//g;
     $t
 }
-sub quote_segments { # a quote -> what must appear on the page: its parts between ellipses, squashed; parts shorter
-    # than 8 characters are only asked for when every part is that short
+sub quote_segments { # a quote -> what must appear on the page: its parts between ellipses, squashed. Every part is
+    # checked, the short ones included: a part that rides along unchecked is a part the report may quote and that
+    # nobody ever verified against the page
     my $q = shift;
-    my @s = grep { length } map { squash($_) } split /\xE2\x80\xA6|\.\.\.|\[\.\.\.\]/, $q;
-    my @long = grep { length($_) >= 8 } @s;
-    @long ? @long : @s
+    grep { length } map { squash($_) } split /\xE2\x80\xA6|\.\.\.|\[\.\.\.\]/, $q
 }
 
 if ($sub eq 'angle_add') { # dir label query rationale -> the id
@@ -347,7 +363,10 @@ if ($sub eq 'source_take') { # dir locator title angle relevance -> taken <id> |
         if ($worst && $REL{$rel} < $REL{$worst->[5]}) { $_->[6] = 'dropped' for grep { $_->[0] eq $worst->[0] } @$S; print "budget $worst->[0]\n" }
         else { print "budget -\n"; exit 0 }
     }
-    push @$S, [$id, $url, $key, $title, $angle, $rel, 'active'];
+    # the ledger keeps the locator as it was given, except for the path of a repo source: it is normalised, so the row
+    # names the file that can be read (git takes no ".." in a tree path) and agrees with the key it is deduplicated by
+    my $stored = $lp->{kind} eq 'repo' ? "repo:$lp->{repo}\@$lp->{commit}:$lp->{path}$lp->{hint}" : $url;
+    push @$S, [$id, $stored, $key, $title, $angle, $rel, 'active'];
     put("$B/sources.tsv", $S); rekey($B);
     print "taken $id\n"; exit 0;
 }
@@ -389,6 +408,12 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
     my ($f) = grep { $_->[0] eq $sid } @$F or die "source $sid was not fetched (research_ctl.sh source fetch first)\n";
     die "a source of quality $f->[1] yields no claims\n" if $f->[1] eq 'failed' || $f->[1] eq 'unreliable';
     die "the claim and its quote must not be empty\n" unless length $claim && length $quote;
+    # the parts of the quote are what the page is checked against. A quote with nothing to check (only ellipses, or
+    # only markup) is no quote at all: it would be "checked" against the page without ever being looked for, and the
+    # claim resting on it would be confirmed by a check that checked nothing
+    my @segs = quote_segments($quote);
+    die "the quote has no text to check against the page: an ellipsis is not a quote — quote the page, do not paraphrase it\n"
+        unless @segs;
     # the page check (done by research_ctl.sh, which fetched the page): a page that is gone yields no claim, a quote
     # that is not on the page is refused, a page that could not be read leaves the quote "unchecked" (said so on
     # every later line); the checksum of the page the quote was found on is kept in the row
@@ -406,7 +431,7 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
     my $body = ($status =~ /^2\d\d$/ && length $page && -f $page) ? slurp($page) : '';
     my $text = $local ? squash($body) : squash(page_text($body));
     if (length($text) >= ($local ? 1 : 300)) { # a page with less text than that is a script shell or a stub: nothing to check against
-        for my $seg (quote_segments($quote)) {
+        for my $seg (@segs) {
             die "the quote is not on the page of source $sid (checked against the page itself): \"" . substr($seg, 0, 60)
                 . "\" — quote the page, do not paraphrase it\n" if index($text, $seg) < 0;
         }
@@ -418,16 +443,18 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
         if $imp eq 'clause' && $f->[1] ne 'primary';
     die "a clause claim needs its quote checked against the page (the quote is \"unchecked\": the page could not be read whole): quote the page, or use supporting\n"
         if $imp eq 'clause' && $check ne 'ok';
-    # a clause is the source's own sentence: no inference drawn from it, and no longer than twice the quote it rests on
+    # a clause is the source's own sentence: the claim must be a verbatim part of the quote, not a reading of it. The
+    # quote is checked against the page, so a part of the quote is on the page; a claim drawn from it (an inference, a
+    # paraphrase, a sentence about something else) is not, and nobody votes on a clause
     if ($imp eq 'clause') {
         die "a clause claim from a local source needs a quote of at least $LOCAL_CLAUSE_MIN_QUOTE characters (this one has "
             . char_len($quote) . "): nobody votes on a clause, so its quote must stand on its own against a reading out of "
             . "context — quote the whole sentence, or mark the claim central so it gets voted\n"
             if $local && char_len($quote) < $LOCAL_CLAUSE_MIN_QUOTE;
-        for my $w (@INFERENCE) {
-            die "a clause claim must not carry an inference ($w); mark it central so it gets voted\n" if index($claim, $w) >= 0;
-        }
-        die "a clause claim must stay close to its quote\n" if char_len($claim) > char_len($quote) * 2;
+        my $sc = squash($claim);
+        die "a clause claim must be a verbatim part of its quote (the quote is checked against the page): \"$claim\" is not in "
+            . "\"$quote\" — quote the source's own words, or mark the claim central so it gets voted\n"
+            unless length($sc) && grep { index($_, $sc) >= 0 } @segs;
     }
     my $id = sprintf 'c%02d', scalar(@$C) + 1;
     push @$C, [$id, $sid, $imp, $claim, $quote, $check, $sha];
@@ -466,6 +493,14 @@ if ($sub eq 'vote') { # dir claim id, vote no, refuted|upheld, high|medium|low, 
     elsif ($raw =~ /\A(?:dispatch:)?(d[0-9]+)\z/) { $voter = "dispatch:$1" }
     elsif ($raw eq '') { $voter = 'unattested' }
     else { die "RESEARCH_VOTER must be self, dN (a dispatch id), or empty (unattested); got \"$raw\"\n" }
+    # one dispatch id, one vote per claim: the two votes that settle a claim must come from two different
+    # verifiers, and a dispatch id that votes twice is one verifier in two hats — it would launder one verifier into
+    # a claim the ledger calls attested. A self vote is the driver checking itself: it is disclosed as such (self,
+    # never attested) and the report's limitations have to say so, which is what references/verify.md asks for when the
+    # host has no subagents to dispatch. An anonymous vote may be cast twice for the same reason: nothing shows that
+    # it is the same person, and it stays unattested, which is no proof of independent verification
+    die "the voter $voter already voted on $cid: one voter, one vote per claim — the two votes that settle a claim must come from two different verifiers\n"
+        if $voter =~ /^dispatch:/ && grep { $_->[0] eq $cid && voter_of($_) eq $voter } @$V;
     push @$V, [$cid, $no, $verdict, $conf, $ev, $counter, $voter];
     put("$B/votes.tsv", $V); rekey($B);
     my $tag = $voter eq 'self' ? ' (self-cast)' : $voter =~ /^dispatch:/ ? " ($voter)" : ' (unattested)';
@@ -520,32 +555,30 @@ sub voter_of { # vote row -> self | dispatch:dN | unattested (legacy empty colum
     return $raw if $raw =~ /\Adispatch:d[0-9]+\z/;
     return 'unattested'; # empty, missing, or anything else that is not an attestation
 }
-sub independence_of { # claim id -> attested | self | mixed | unattested: who cast its votes (a disclosure, not a gate)
-    # "independent" is retired: a blank voter used to mean that, which made forged votes look attested
-    my $cid = shift;
-    my @v = grep { $_->[0] eq $cid } @$V;
-    return 'unattested' unless @v;
-    my %k;
-    for my $row (@v) {
+sub independence_rows { # vote rows -> attested | single-dispatch | self | mixed | unattested: who cast them
+    # "independent" is retired: a blank voter used to mean that, which made forged votes look attested. "attested" now
+    # means two different dispatch ids: one verifier voting twice is one verifier, and the two votes that settle a
+    # claim must come from two different ones. One dispatch id alone is "single-dispatch": a receipt, but no proof
+    # that two verifiers looked at the claim
+    return 'unattested' unless @_;
+    my (%k, %d);
+    for my $row (@_) {
         my $t = voter_of($row);
-        $k{ $t eq 'self' ? 'self' : $t =~ /^dispatch:/ ? 'attested' : 'unattested' } = 1;
+        $k{ $t eq 'self' ? 'self' : $t =~ /^dispatch:/ ? 'dispatch' : 'unattested' } = 1;
+        $d{$t} = 1 if $t =~ /^dispatch:/;
     }
     return 'unattested' if $k{unattested};
-    return 'self' if $k{self} && !$k{attested};
-    return 'attested' if $k{attested} && !$k{self};
-    return 'mixed';
+    return 'mixed' if $k{self} && $k{dispatch};
+    return 'self' if $k{self};
+    return 'attested' if keys(%d) >= 2;
+    return 'single-dispatch';
+}
+sub independence_of { # claim id -> the disclosure of the votes on that claim (a disclosure, not a gate)
+    my $cid = shift;
+    independence_rows(grep { $_->[0] eq $cid } @$V)
 }
 sub run_independence { # whole-run disclosure for status
-    return 'unattested' unless @$V;
-    my %k;
-    for my $row (@$V) {
-        my $t = voter_of($row);
-        $k{ $t eq 'self' ? 'self' : $t =~ /^dispatch:/ ? 'attested' : 'unattested' } = 1;
-    }
-    return 'unattested' if $k{unattested};
-    return 'self' if $k{self} && !$k{attested};
-    return 'attested' if $k{attested} && !$k{self};
-    return 'mixed';
+    independence_rows(@$V)
 }
 if ($sub eq 'tally') { my ($u, $r, $t) = tally(shift); print "$u $r $t\n"; exit 0 }
 if ($sub eq 'verify_open') { # the verify list, one line per claim: id<TAB>source id<TAB>importance<TAB>claim<TAB>quote<TAB>url<TAB>quote check
@@ -601,6 +634,8 @@ if ($sub eq 'stats') { # key<TAB>value lines: what a gate or a status line needs
     my %n = (open => 0, confirmed => 0, refuted => 0, unverifiable => 0, unvetted => 0);
     $n{ verdict_of($_) }++ for @$C;
     my ($usable, $auth_ok) = pool_health();
+    # the votes counted by who cast them. The independence line below is the judgement on them, and it calls a run
+    # attested only when two different dispatch ids are among its votes
     my $nself = scalar(grep { voter_of($_) eq 'self' } @$V);
     my $nun = scalar(grep { voter_of($_) eq 'unattested' } @$V);
     my $natt = scalar(grep { voter_of($_) =~ /^dispatch:/ } @$V);
@@ -682,6 +717,8 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
         $n++;
         if ($l =~ /^\s{0,3}#{1,6}\s*(.*)/) {
             my $hd = $1;
+            # the zone says where a claim id may sit: the body carries the findings, the sources section lists the
+            # evidence each source supports, and the limitations and the appendix hold what was not verified
             $zone = $hd =~ /\xE9\x99\x84\xE5\xBD\x95|appendix/i ? 'appendix'
                   : $hd =~ /\xE5\xB1\x80\xE9\x99\x90|limitation/i ? 'limits'
                   : $hd =~ /\xE6\x9D\xA5\xE6\xBA\x90|sources?\b/i ? 'sources' : 'body';
@@ -699,9 +736,12 @@ if ($sub eq 'report_check') { # dir report file -> problem<TAB>line<TAB>text | n
                 push @problem, [$n, "claim $id is $what, not voted: cite it only as 旁证 on a line marked 未核验, outside the appendix"] unless $zone eq 'sources' || ($marked && $zone ne 'appendix');
             }
             elsif ($t{$id} eq 'refuted' && $zone ne 'appendix') { push @problem, [$n, "claim $id was refuted: it belongs in the appendix of refuted claims only"] }
-            elsif ($t{$id} eq 'unverifiable' && $zone eq 'body') { push @problem, [$n, "claim $id is unverifiable (no verifier could check it): it belongs in the limitations, not among the findings"] }
+            # nobody could check it, which is not the same as a refutation: such a claim may sit in the limitations
+            # and in the appendix, but neither among the findings nor in the sources section, where the ids are the
+            # report's own evidence
+            elsif ($t{$id} eq 'unverifiable' && $zone ne 'limits' && $zone ne 'appendix') { push @problem, [$n, "claim $id is unverifiable (no verifier could check it): it belongs in the limitations, not among the findings"] }
         }
-        next if $zone eq 'appendix' || $zone eq 'sources' || $l =~ /\xE6\x8E\xA8\xE6\x96\xAD|inferred/i; # appendix, source titles and lines marked as inference are exempt
+        next if $zone eq 'appendix' || $zone eq 'sources' || $l =~ /\xE6\x8E\xA8\xE6\x96\xAD|inferred/i; # the numbers: appendix, source titles and lines marked as inference are exempt
         my $bound = %line_ids ? num_keys(map { $row{$_}[3], $row{$_}[4] } keys %line_ids) : undef;
         while ($l =~ /($NUMTOK)/g) {
             my $tok = $1; my $k = num_key($tok);

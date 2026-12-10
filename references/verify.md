@@ -53,17 +53,18 @@ bash <本目录>/scripts/research_ctl.sh verify task <目录> <主张编号> <1|
 每个核验者回来，立刻记一票：
 
 ```bash
-# 子代理回执入账（独立性 = attested）：把派发 id 写进 RESEARCH_VOTER
+# 子代理回执入账（把派发 id 写进 RESEARCH_VOTER；两条不同的 id 才算 attested）
 RESEARCH_VOTER=d12 bash <本目录>/scripts/research_ctl.sh verify vote <目录> <主张编号> "<主张回显>" <1|2|3> <refuted|upheld|unverifiable> <high|medium|low> "<证据>" ["<反方来源：URL 或本地定位符>"]
 # 驱动者自投：RESEARCH_VOTER=self
 # 未设 RESEARCH_VOTER：记为 unattested（可入账，但绝不算独立核验）
 ```
 
-主张回显是核验者回信里抄回的主张原文开头（至少 12 个字符，主张更短就是全文）：脚本拿它对账，对不上说明这票被记到了别的主张名下。票号就是核验者的序号，一条主张上每个票号只能用一次。**投票人必写**：子代理票用该次派发的 `dN`（或 `dispatch:dN`）；自投用 `self`；漏设则是 `unattested`。入账被拒绝（退出 1）的几种情况：
+主张回显是核验者回信里抄回的主张原文开头（至少 12 个字符，主张更短就是全文）：脚本拿它对账，对不上说明这票被记到了别的主张名下。票号就是核验者的序号，一条主张上每个票号只能用一次。同一个派发 id 对同一条主张只能投一票：`dispatch:dN` 的第二票被拒（退出 1）——它会把一个人洗成「两个核验者」。`self`（驱动者自投）与匿名票（未设 `RESEARCH_VOTER`）可以投多次：前者是披露标记（记 `self`，永远不算独立核验），后者看不出是同一个人（记 `unattested`），下游都不会当独立核验。**投票人必写**：子代理票用该次派发的 `dN`（或 `dispatch:dN`）；自投用 `self`；漏设则是 `unattested`。入账被拒绝（退出 1）的几种情况：
 
 | 原因 | 处理 |
 |---|---|
 | 票号已用过 | 不要重投；换一个还没投的核验者 |
+| 同一个派发 id 给同一条主张投了第二票 | 派另一个核验者（票号也要换：一条主张上票号唯一） |
 | 证据为空 | 退回给核验者要具体理由，或这票作废、另派一个 |
 | 主张编号不存在 | 对照 `verify open` 的输出核对编号 |
 | 回显与该主张对不上 / 太短 | 这票属于别的主张：对照核验者收到的 task，记到它真正的主张名下；不要改回显去迁就 |
@@ -82,6 +83,10 @@ RESEARCH_VOTER=d12 bash <本目录>/scripts/research_ctl.sh verify vote <目录>
 | 至少 2 票 `unverifiable`，或 3 票齐全但没有任何两票一致 | `unverifiable`：没人能核对，不是被证伪 |
 | 其他（票数不够，比如 1 对 1） | `open`，还没结论，补第 3 票 |
 | `supporting` / `tangential` 主张，以及排在清单之外的 `central` 主张 | `unvetted`：不派核验者，不挡门禁；报告里只能作为「未核验旁证」引用 |
+| 同一个 `dispatch:dN` 给同一条主张投第二票 | 拒绝（退出 1）：一个派发 id 对一条主张只有一票 |
+| 两票都是 `self`（宿主没有子代理时驱动者自投） | 该主张的独立性记 `self`：披露标记，不是独立核验；报告的局限一节必须写明「核验由驱动者本人分轮自查」 |
+| 票里有两个**不同**的 `dispatch:dN` | 该主张的独立性记 `attested`；id 是驱动者写进 `RESEARCH_VOTER` 的，脚本查不了它们背后是不是真的两个子代理 |
+| 匿名票（未设 `RESEARCH_VOTER`） | 记 `unattested`；可以投多次，但永远不算独立核验 |
 
 `confirmed`、`refuted`、`unverifiable` 是清单上 `central` 主张的结论，门禁认这三个；`unvetted` 不需要结论。`unverifiable` 的主张不进报告正文，只在局限一节说「没能核对」。票数不够时是 `open`，不是「未通过」：这里每张票都由本 skill 派发，票不够说明还没做完，不是一种发现。
 

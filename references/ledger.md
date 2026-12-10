@@ -36,7 +36,7 @@
 
 **`claims.tsv`**：`编号` `来源编号` `重要性` `主张` `引句` `引句核对` `页面校验和`
 
-- 引句核对：`ok`（`claim add` 时脚本对着原页面验过，校验和是那一版页面的）或 `unchecked`（页面取不到或文字太少，没验成）。本地来源对着的是那个 commit 里的文件、磁盘上那个文件，或 mcp 的快照。旧账本只有前五列，读作 `unchecked`
+- 引句核对：`ok`（`claim add` 时脚本对着原页面验过，校验和是那一版页面的）或 `unchecked`（页面取不到或文字太少，没验成）。本地来源对着的是那个 commit 里的文件、磁盘上那个文件，或 mcp 的快照。旧账本只有前五列，读作 `unchecked`。引文里用省略号隔开的每一段都对着页面查，短的段也查
 - 页面缓存在 `cache/<来源编号>.page`，状态码在 `cache/<来源编号>.status`；缓存不在封条范围内，行里的校验和才是凭据
 
 **`votes.tsv`**：`主张编号` `票号` `结论` `把握` `证据` `反方来源` `投票人`
@@ -61,7 +61,7 @@
 
 | 前缀 | 写法 | 脚本怎么读它 |
 |---|---|---|
-| `repo:` | `repo:<仓库绝对路径>@<commit>:<仓库内路径>` | `git -C <仓库> show <commit>:<路径>`：不 checkout，不动工作区 |
+| `repo:` | `repo:<仓库绝对路径>@<commit>:<仓库内路径>` | `git -C <仓库> show <commit>:<路径>`：不 checkout，不动工作区。路径里的 `.` 与 `..` 会被归一，账本里存的是归一后的路径，所以同一个文件写成两种样子也只算一个来源；路径爬到仓库根之上会被拒绝 |
 | `file:` | `file:<文件绝对路径>` | 直接读那个文件 |
 | `mcp:` | `mcp:<server>/<tool>@<args-hash>` | 没有自己的页面：`source snapshot` 存下的快照就是它的页面 |
 
@@ -98,19 +98,21 @@ bash <本目录>/scripts/research_ctl.sh source snapshot <目录> <来源编号>
 | 来源质量为 `failed` / `unreliable` | `REFUSED: a source of quality … yields no claims` | 1 | 这条来源不出主张 |
 | 抓取已被挤掉的来源 | `REFUSED: source sNN was dropped` | 1 | 不抓它 |
 | 票号已用过 | `REFUSED: vote N on cNN is already recorded` | 1 | 用另一个票号 |
+| 同一投票人给同一条主张投第二票 | `REFUSED: the voter dispatch:dN already voted on cNN …` | 1 | 派另一个投票人；票号也别重复 |
 | 给排在清单之外的主张投票 | `REFUSED: claim cNN is beyond the claim budget` | 1 | 不投；它是 `unvetted`，报告局限里写明 |
 | 主张回显对不上 / 太短 | `REFUSED: the echo does not match claim cNN` | 1 | 这票属于别的主张，改记到它的主张名下 |
 | 来源定位符既不是完整的 http(s) 地址，也不是合法的本地定位符 | `REFUSED: the URL must be a full http(s) address` | 1 | 搜索结果没有 URL 就不入账；本地来源照 [本地来源](#本地来源) 的三种写法 |
 | repo 来源没钉 commit | `REFUSED: a repo source must pin a commit` | 1 | 补上 `@<commit>`，用 `git rev-parse HEAD` 取 |
+| repo 来源的路径爬到仓库根之上 | `REFUSED: a repo source must name a path inside the repository …` | 1 | 换仓库内的路径；`..` 会被归一，但不能往上爬 |
 | 路径像密钥文件 | `REFUSED: <路径> looks like a secret file; it is never fetched or cached` | 1 | 换来源；账本和缓存里都不会有它 |
 | mcp 来源没有快照就加主张 | `REFUSED: an mcp source needs source snapshot first` | 1 | 先 `source snapshot <目录> <编号> <文件>` |
 | 快照文件缺失或为空 / 来源不是 mcp | `REFUSED: the snapshot file … is missing or empty` / `REFUSED: only an mcp source takes a snapshot` | 1 | 换一个非空文件；只有 mcp 来源存快照 |
 | `clause` 的来源不是 `primary` | `REFUSED: a clause claim comes from a primary source only` | 1 | 用 `supporting`，或改成 `central` 让它被投票 |
 | `clause` 的引句没验成（`unchecked`） | `REFUSED: a clause claim needs its quote checked against the page` | 1 | 引页面原文，或用 `supporting` |
-| `clause` 主张带推论连接词 | `REFUSED: a clause claim must not carry an inference` | 1 | 标 `central`，让它被投票 |
-| `clause` 主张超过引句的两倍长 | `REFUSED: a clause claim must stay close to its quote` | 1 | 拆短，或标 `central` |
+| `clause` 主张不是引句的原文片段 | `REFUSED: a clause claim must be a verbatim part of its quote …` | 1 | 照抄引句里的一段原文，或标 `central`，让它被投票 |
 | 本地来源的 `clause` 引句短于 40 个字符 | `REFUSED: a clause claim from a local source needs a quote of at least 40 characters` | 1 | 引整句（按字符计，中文一个字算一个），或标 `central` |
 | 引文不在来源页面上 | `REFUSED: the quote is not on the page of source sNN` | 1 | 重新抓页面，照原文引，不要转述 |
+| 引文只有省略号、没有文字可查 | `REFUSED: the quote has no text to check against the page …` | 1 | 引原文，别拿省略号当引文 |
 | 来源页面答 404 / 410 | `REFUSED: … the page is gone` | 1 | `source fetch <目录> <编号> failed`，这个来源不出主张 |
 | 证据为空 | 退出 2（用法错误） | 2 | 补上具体理由 |
 | 参数个数或取值不对 | 用法说明 | 2 | 对照用法改 |
@@ -125,7 +127,7 @@ bash <本目录>/scripts/research_ctl.sh source snapshot <目录> <来源编号>
 
 ## 封条与篡改
 
-新账本的 `.key` 是带 `v2:` 的封条，覆盖账本行、生成后不变的 `run.id` 和 `question.txt` 原文。旧封条仍按原格式读写、归档，但不能证明问题原文，也没有跨轮引用 ID。每次写入后脚本重算一遍；除 `init` 外的每个子命令动手前先核对，读和写一样。对不上就是账本被手改过：
+新账本的 `.key` 是带 `v2:` 的封条，罩住这次运行的八个文件：`angles.tsv` `sources.tsv` `fetch.tsv` `claims.tsv` `votes.tsv` `profile.tsv`、生成后不变的 `run.id` 和 `question.txt` 原文。旧封条仍按原格式读写、归档，但不能证明问题原文，也没有跨轮引用 ID。每次写入后脚本重算一遍；除 `init` 外的每个子命令动手前先核对，读和写一样。对不上就是账本被手改过：
 
 ```
 LEDGER TAMPER: a ledger under … was edited by hand; …
@@ -135,6 +137,8 @@ HUMAN STOP: the research ledger of … was edited by hand; …
 退出码 12。此时不要修账本，也不要删掉 `.key`：那只是把问题藏起来。照 `HUMAN STOP` 转告用户，在另一个目录开新的运行。
 
 往手改过的账本里写（加角度、加来源、记抓取、加主张、投票）也是退出 12、带 `HUMAN STOP`，不写入——不是退出 1 的普通拒绝。
+
+封条只罩上面这八个文件。同一棵树下的 `plan.md`（驱动者手写，见 [startup.md](startup.md#取默认与假设)）与 `docs/.local/evidence_providers.tsv`（脚本写的注册表，见 [给别的 skill 用](#给别的-skill-用)）不在封条范围内：手改它们不是篡改，也不会退出 12。
 
 删掉 `.key` 不会让目录变回「没有运行」。`status` 会这么说，但 `init` 认得出那是一个没有封条却带着账本的目录：退出 2，点名里面有内容的文件，一行都不覆盖。想在这里重新开始，先把那个目录手工移走。只有 `init` 自己写到一半被打断时（目录在、封条没写成、账本是空的），它才接着把运行建完。
 
@@ -158,7 +162,7 @@ HUMAN STOP: there is no research run in <目录>
 | `spec.tsv` | `object\t名称` 或 `dimension\t名称` | `matrix init` |
 | `cells.tsv` | `对象\t维度\t状态`（`r…/cNN` / `absent:<原因>` / `-`） | `matrix init` / `matrix bind` / `matrix absent` |
 
-`matrix bind` 只接受 `lookup` 已确认的主张；找不到运行或未确认则拒绝。`matrix absent` 把格子标成「该对象没有这一维的文书」，原因至少 4 个非空白字符；不要用它回避能找到的原文。`matrix check` 发现仍为 `-` 的格子时退出 3（`MATRIX GATE`）；`absent` 与绑定都算已结算。
+`matrix bind` 只接受 `lookup` 已确认的主张；找不到运行或未确认则拒绝。`matrix absent` 把格子标成「该对象没有这一维的文书」，原因至少 4 个非空白字符，且只能一行（原因里的换行会把格子表写坏，闸门从此退不出来）；不要用它回避能找到的原文。`matrix check` 发现仍为 `-` 的格子时退出 3（`MATRIX GATE`）。`absent` 算已结算；**绑定格子要算已结算，它指向的主张必须还能被 `lookup` 找到、并且仍是 `confirmed`**——格子表不在封条里，所以 `matrix check` 自己会把每条绑定引用重新查一遍，查不到就当没结算，退出 3。
 
 ## 给别的 skill 用
 
@@ -176,13 +180,24 @@ HUMAN STOP: there is no research run in <目录>
 | 3 | 来源定位符（网页是 URL，本地是 `repo:` / `file:` / `mcp:`） |
 | 4 | 来源质量 |
 | 5 | 引句核对：`ok` 或 `unchecked` |
-| 6 | 独立性：`attested`（票均带 `dispatch:dN`）、`self`（全是驱动者自投）、`mixed`（自投与派发回执混用）、`unattested`（至少一票无回执；旧空列也归此） |
+| 6 | 独立性：`attested`（票里有两个**不同**的 `dispatch:dN`）、`single-dispatch`（票里只有一个 `dispatch:dN`：一张回执，不是两个人）、`self`（全是驱动者自投）、`mixed`（自投与派发回执混用）、`unattested`（至少一票无回执；旧空列也归此） |
 | 7 | 主张 |
 | 8 | 引句 |
+
+已确认主张的独立性可能是 `attested` / `mixed` / `unattested` / `self`：`attested` 要求票里有两个**不同**的派发 id（同一个派发 id 给一条主张只能投一次，否则会被拒——那会把一个人洗成两个核验者）；`self` 是驱动者自投（宿主没有子代理时的降级路径，见 [verify.md](verify.md)），永远不是独立核验；`single-dispatch`（票里只有一个派发 id）定不了案，只出现在 `status` 的整轮 `independence` 行上。
 
 **稳定引用**：`research_ctl.sh run <目录>` 返回活动运行 ID。`export-refs <目录>` 和 `lookup <目录> <run_id>/cNN` 都返回在原八列前加了运行 ID 的 TSV；前者导出活动账本，后者在活动账本或归档里定位已确认的主张，两者均检查封条和核验门禁。旧账本 `run` 显示 `legacy`，`export-refs` 不导出它。历史裸编号（如 `research c01`）不自动迁移；要先核对原主张，再重新核验、用完整引用。
 
 **换问题**：一个目录同时只有一份活动账本。`research_ctl.sh archive <目录>` 将完好的账本移到 `docs/.local/backup/research-<run_id>/`，已有同名目标时不移动；旧账本仍按时间归档。归档后可在原目录 `init` 新问题，旧的完整引用仍指向原主张。同目录各操作共用一把有等待上限的锁，独立目录可并行。
 
-下游规则：只有 `attested` 可当「已独立核验」；`self` / `mixed` / `unattested` 只能当排序线索。引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断（有任何 `unattested` 票则整轮为 `unattested`）。
+**证据来源注册表**：目标项目的 `docs/.local/evidence_providers.tsv` 记本 skill 用的证据工具，一行一个工具，制表符分隔：
+
+| 列 | 内容 |
+|---|---|
+| 1 | 工具名（`research`） |
+| 2 | 该工具入口的绝对路径（`research_ctl.sh`） |
+
+它由 `research_ctl.sh` 自己写（`init`、`export` / `export-refs`、`archive` 时更新），不是驱动者写的，也不在封条范围内。下游 skill 靠它找到产出这些证据的工具。路径是本 skill 的本地安装路径：skill 装到别的目录，路径就变了，下游别把它写死。
+
+下游规则：只有 `attested` 可当「已独立核验」；`single-dispatch` / `self` / `mixed` / `unattested` 只能当排序线索。`attested` 的含义是：该主张的票里至少有两个**不同**的 dispatch id。id 是驱动者写进 `RESEARCH_VOTER` 的，脚本查不了 d1 与 d2 背后是不是真的两个子代理——「两个人各自核对过」只有人能查，见 [audit-run.md](audit-run.md)。引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断（有任何 `unattested` 票则整轮为 `unattested`）。
 

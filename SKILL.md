@@ -5,7 +5,9 @@ description: 深度研究模式：对一个需要多来源、可核查的问题�
 
 # Research 模式（多来源核查研究）
 
-对一个研究问题走完 拆角度 → 搜索 → 抓取 → 核验 → 报告，直到每条主张都有结论。账本在 `docs/.local/research/`，只由 `research_ctl.sh` 写，通不通过由脚本计票。
+对一个研究问题走完 拆角度 → 搜索 → 抓取 → 核验 → 报告，直到每条主张都有结论。账本在目标项目的 `docs/.local/research/`，账本本身只由 `research_ctl.sh` 写，通不通过由脚本计票。
+
+skill 会在目标项目里写 `docs/.local/`：问题原文、主张与引句、抓回来的页面缓存、`evidence_providers.tsv`。目标项目的 `.gitignore` 里要有 `docs/.local/`（本仓库自己的 `.gitignore` 已经写了）。
 
 门禁全在 bash + perl 账本里，能跑 shell 的宿主都能用。被别的 skill 前置调用时用轻档（`init … light`），见 [ledger.md](references/ledger.md#给别的-skill-用)。
 
@@ -23,7 +25,7 @@ description: 深度研究模式：对一个需要多来源、可核查的问题�
 
 ## 硬纪律
 
-1. 账本只由脚本写，手改 `docs/.local` 退出 12。→ [ledger.md](references/ledger.md)
+1. 封条只罩这次运行的八个文件：`angles.tsv` `sources.tsv` `fetch.tsv` `claims.tsv` `votes.tsv` `profile.tsv` `run.id` `question.txt`；手改其一退出 12。同一棵树里的 `plan.md`（驱动者手写）与 `evidence_providers.tsv`（脚本写的注册表）不在封条内。→ [ledger.md](references/ledger.md#封条与篡改)
 2. 闸门只认脚本退出码（`3` 未完成，`12` 不可信，`1` 拒绝）。→ [verify.md](references/verify.md#门禁与退出码)
 3. 不请示（AUT-04）：不调提问工具；没说的取默认并写进计划。→ [startup.md](references/startup.md)
 4. 核验者只读，只拿主张、引文和来源，不拿驱动者的判断。→ [verify.md](references/verify.md)

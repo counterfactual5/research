@@ -395,7 +395,7 @@ d="$(rs_new)"; run bash "$(rs_ctl)" init "$d" q
 : > "$RS_CALLS"
 sp="$(rs_src "$d" "https://pages.example.com/ok")"; sb="$(rs_src "$d" "https://blog.example.net/ok")"; ss="$(rs_src "$d" "https://pages.example.com/short")"
 run bash "$(rs_ctl)" source fetch "$d" "$sp" primary; run bash "$(rs_ctl)" source fetch "$d" "$sb" blog; run bash "$(rs_ctl)" source fetch "$d" "$ss" primary
-run bash "$(rs_ctl)" claim add "$d" "$sp" "the page says uv is built in Rust" "uv is BUILT in rust, as opposed to Python for pip" clause
+run bash "$(rs_ctl)" claim add "$d" "$sp" "uv is BUILT in rust" "uv is BUILT in rust, as opposed to Python for pip" clause
 expect_rc "a clause from a primary source with its quote on the page is taken" 0
 expect_out "... and it is numbered c01" "^CLAIM c01"
 expect_has "... its row says the quote was checked (ok) against the page" "$d/docs/.local/research/claims.tsv" "^c01	$sp	clause	.*	ok	[0-9a-f]{32}$"
@@ -502,12 +502,13 @@ s="$(rs_src "$d" "https://pages.example.com/ok")"; run bash "$(rs_ctl)" source f
 run bash "$(rs_ctl)" claim add "$d" "$s" "uv is 3-4x faster than pip on cold installs" "consistently 3-4x faster than pip" central
 run bash "$(rs_ctl)" claim add "$d" "$s" "uv is 80-115x faster with a warm cache" "consistently 3-4x faster than pip" central
 run bash "$(rs_ctl)" claim add "$d" "$s" "uv has a pruning advice for CI" "uv is built in Rust" central
-RESEARCH_VOTER=d1 rs_votes "$d" c01 upheld 1 2 3; RESEARCH_VOTER=d2 rs_votes "$d" c02 refuted 1 2; RESEARCH_VOTER=d3 rs_votes "$d" c03 unverifiable 1
+RESEARCH_VOTER=d1 rs_votes "$d" c01 upheld 1; RESEARCH_VOTER=d2 rs_votes "$d" c01 upheld 2; RESEARCH_VOTER=d3 rs_votes "$d" c01 upheld 3
+RESEARCH_VOTER=d1 rs_votes "$d" c02 refuted 1; RESEARCH_VOTER=d2 rs_votes "$d" c02 refuted 2; RESEARCH_VOTER=d3 rs_votes "$d" c03 unverifiable 1
 printf '# T\n## 发现\nuv is 3-4x faster [c01].\n' > "$d/r.md"
 run bash "$(rs_ctl)" report check "$d" "$d/r.md"
 expect_rc "a report is not checked while a claim has no verdict" 3
 expect_out "... the gate names the claim" "c03  1 of 3"
-RESEARCH_VOTER=d3 rs_votes "$d" c03 unverifiable 2
+RESEARCH_VOTER=d4 rs_votes "$d" c03 unverifiable 2
 run bash "$(rs_ctl)" claim add "$d" "$s" "uv is built in Rust" "uv is built in Rust, as opposed to Python for pip" supporting
 cat > "$d/good.md" <<'REPORT'
 # T
@@ -879,14 +880,14 @@ s="$(rs_src "$d" "https://pages.example.com/flaky")"; run bash "$(rs_ctl)" sourc
 c1="$(rs_claim "$d" "$s" "claim one")"; c2="$(rs_claim "$d" "$s" "claim two")"; c3="$(rs_claim "$d" "$s" "claim three")"
 run bash "$(rs_ctl)" export "$d"
 expect_rc "export is refused while claims on the list lack a verdict" 3
-RESEARCH_VOTER=d1 rs_votes "$d" "$c1" upheld 1 2
-RESEARCH_VOTER=self rs_votes "$d" "$c2" upheld 1 2
-RESEARCH_VOTER=d2 rs_votes "$d" "$c3" refuted 1 2
+RESEARCH_VOTER=d1 rs_votes "$d" "$c1" upheld 1; RESEARCH_VOTER=d2 rs_votes "$d" "$c1" upheld 2
+RESEARCH_VOTER=self rs_votes "$d" "$c2" upheld 1; RESEARCH_VOTER=d3 rs_votes "$d" "$c2" upheld 2
+RESEARCH_VOTER=d1 rs_votes "$d" "$c3" refuted 1; RESEARCH_VOTER=d2 rs_votes "$d" "$c3" refuted 2
 run bash "$(rs_ctl)" verify done "$d"
 run bash "$(rs_ctl)" export "$d"
 expect_rc "export passes once every claim has a verdict" 0
 expect_out "... lists a confirmed claim with dispatch receipts as attested" "^$c1	$s	https://pages.example.com/flaky	primary	unchecked	attested	claim one	a quote$"
-expect_out "... and one voted by the driver itself as self" "^$c2	$s	.*	self	claim two	a quote$"
+expect_out "... and one with the driver's own vote among them as mixed, never attested" "^$c2	$s	.*	mixed	claim two	a quote$"
 expect_no_out "... and not the refuted one" "^$c3	"
 run bash "$(rs_ctl)" status "$d"
 expect_out "status says the run is mixed when attested and self-cast votes coexist" "^independence[	 ]mixed$"
@@ -1032,7 +1033,7 @@ expect_out "... and lists a missing cell" "aliyun  ×  retention"
 child="$(mkdir -p "$parent/aliyun" && printf '%s\n' "$parent/aliyun")"
 run bash "$(rs_ctl)" init "$child" "aliyun retention"
 sp="$(rs_src "$child" "https://pages.example.com/ok")"; run bash "$(rs_ctl)" source fetch "$child" "$sp" primary
-run bash "$(rs_ctl)" claim add "$child" "$sp" "OSS keeps data 15 days after arrears" "uv is BUILT in rust, as opposed to Python for pip" clause
+run bash "$(rs_ctl)" claim add "$child" "$sp" "uv is BUILT in rust" "uv is BUILT in rust, as opposed to Python for pip" clause
 expect_rc "a clause is confirmed without votes" 0
 rid="$(bash "$(rs_ctl)" run "$child")"
 cid=c01
@@ -1158,13 +1159,13 @@ expect_out "a README the scout called primary is capped at secondary" "fetched $
 run rs_lctl source fetch "$d" "$sd" secondary
 expect_out "... and a source the table says nothing better about keeps what the scout said" "^fetched $sd secondary$"
 
-# ⑦ a clause is a verbatim clause: no inference in it, no longer than twice its quote, and from a primary source
+# ⑦ a clause is a verbatim clause: it must be a part of its own quote, and come from a primary source
 run rs_lctl claim add "$d" "$sr" "因此 $rs_q" "$rs_q" clause
 expect_rc "a clause that carries an inference is refused" 1
-expect_out "... and says to mark it central so it gets voted" "a clause claim must not carry an inference"
+expect_out "... and says the claim must be a verbatim part of its quote" "a clause claim must be a verbatim part of its quote"
 run rs_lctl claim add "$d" "$sr" "$rs_q and the retry budget is three attempts and the cache is warm and the clock is monotonic and the pool never shrinks" "$rs_q" clause
 expect_rc "a clause much longer than its quote is refused" 1
-expect_out "... and says to stay close to its quote" "a clause claim must stay close to its quote"
+expect_out "... with the same reason" "a clause claim must be a verbatim part of its quote"
 run rs_lctl claim add "$d" "$sd" "the retry budget is three attempts" "the retry budget is three attempts" clause
 expect_rc "a clause from a secondary source is refused" 1
 expect_out "... primary only" "a clause claim comes from a primary source only"

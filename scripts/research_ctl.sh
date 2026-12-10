@@ -34,7 +34,8 @@
 #        research_ctl.sh matrix init <dir> "<objects-csv>" "<dims-csv>"   enumeration coverage grid at docs/.local/research-matrix/ (outside any sealed run)
 #        research_ctl.sh matrix bind <dir> "<object>" "<dim>" <run id>/<claim id>   bind a confirmed claim into a cell (lookup across child runs)
 #        research_ctl.sh matrix absent <dir> "<object>" "<dim>" "<reason>"  mark a cell as no document for that dimension (passes check)
-#        research_ctl.sh matrix check <dir>           MATRIX GATE (exit 3) while any cell is still empty (-)
+#        research_ctl.sh matrix check <dir>           MATRIX GATE (exit 3) while a cell is still empty (-), or while a bound
+#                                                     cell points at no confirmed claim (every bound reference is resolved)
 #        research_ctl.sh archive <dir>                move a run of an intact ledger to docs/.local/backup/research-<run id>/, so the directory can start a new question
 #        research_ctl.sh status <dir> | resume <dir>
 # A reference from outside is 'research <run id>/c<nn>': claim ids start again in every run, so a bare c<nn> names nothing
@@ -482,6 +483,39 @@ matrix)
     mx_lock="$dir/docs/.local/.research-matrix.lock"
     exec 8>>"$mx_lock" || { echo "error: cannot open matrix lock $mx_lock" >&2; exit 2; }
     perl -e 'use Fcntl qw(:flock); open(my $f, ">>&=", 8) or exit 2; $SIG{ALRM} = sub { exit 1 }; alarm 120; flock($f, LOCK_EX) or exit 1'         || { echo "BUSY: another research_ctl.sh still holds the matrix of $dir (docs/.local/.research-matrix.lock)" >&2; exit 1; }
+    # The owner of a run id: the directory whose active run it is, or that archives it. bind and check resolve a
+    # reference the same way, so only a cell that names a confirmed claim settles the grid
+    mx_owner() { # run id -> the directory that owns the run (its active run.id, or its archived backup); empty when none
+        local rid="$1" cand
+        for cand in "$dir" "$dir"/*; do
+            [[ -d "$cand" ]] || continue
+            if [[ -f "$cand/docs/.local/research/run.id" ]] && [[ "$(tr -d '[:space:]' < "$cand/docs/.local/research/run.id" 2>/dev/null)" == "$rid" ]]; then
+                printf '%s' "$cand"; return 0
+            fi
+            if [[ -d "$cand/docs/.local/backup/research-$rid" ]]; then
+                printf '%s' "$cand"; return 0
+            fi
+        done
+        return 1
+    }
+    mx_resolve() { # <run id>/<claim id> -> 0 when the claim is confirmed (its owner in $MX_OWNER); else the reason in $MX_ERR
+        local ref="$1" rid cid owner lout lrc
+        rid="${ref%%/*}"; cid="${ref#*/}"
+        MX_OWNER=""; MX_ERR=""
+        owner="$(mx_owner "$rid")"
+        if [[ -z "$owner" ]]; then
+            MX_ERR="NO RUN: no research run $rid under $dir (looked in $dir and each child for an active run.id or docs/.local/backup/research-$rid)"
+            return 1
+        fi
+        lout="$(bash "$here/research_ctl.sh" lookup "$owner" "$rid/$cid" 2>&1)"; lrc=$?
+        case $lrc in
+            0) MX_OWNER="$owner"; return 0 ;;
+            3) MX_ERR="$lout"; return 3 ;;
+            12) MX_ERR="$lout"; return 12 ;;
+            1) MX_ERR="$lout"; return 1 ;;
+            *) MX_ERR="error: lookup failed: $lout"; return 2 ;;
+        esac
+    }
     case "$sub2" in
         init)
             out="$(perl "$mx" init "$dir" "$1" "$2" 2>&1)"; rc=$?
@@ -492,31 +526,20 @@ matrix)
         bind)
             [[ "$3" =~ ^(r[0-9a-f]{16})/(c[0-9]{2,})$ ]] || die_usage
             brid="${BASH_REMATCH[1]}"; bcid="${BASH_REMATCH[2]}"
-            # find a child (or this dir) that owns the run: active run.id or archived backup
-            owner=""
-            for cand in "$dir" "$dir"/*; do
-                [[ -d "$cand" ]] || continue
-                if [[ -f "$cand/docs/.local/research/run.id" ]] && [[ "$(tr -d '[:space:]' < "$cand/docs/.local/research/run.id" 2>/dev/null)" == "$brid" ]]; then
-                    owner="$cand"; break
-                fi
-                if [[ -d "$cand/docs/.local/backup/research-$brid" ]]; then
-                    owner="$cand"; break
-                fi
-            done
-            [[ -n "$owner" ]] || { echo "NO RUN: no research run $brid under $dir (looked in $dir and each child for an active run.id or docs/.local/backup/research-$brid)"; exit 1; }
-            # confirm via lookup on the owner directory (must be confirmed)
-            lout="$(bash "$here/research_ctl.sh" lookup "$owner" "$brid/$bcid" 2>&1)"; lrc=$?
-            case $lrc in
+            # the reference must name a confirmed claim: the same resolution the gate uses, so a cell can only be
+            # bound to a claim that can be looked up (and that is looked up again when the gate is checked)
+            mx_resolve "$brid/$bcid"; mx_rc=$?
+            case $mx_rc in
                 0) ;;
-                3) echo "$lout"; exit 3 ;;
-                12) echo "$lout" >&2; exit 12 ;;
-                1) echo "$lout" >&2; exit 1 ;;
-                *) echo "error: lookup failed: $lout" >&2; exit 2 ;;
+                3) echo "$MX_ERR"; exit 3 ;;
+                12) echo "$MX_ERR" >&2; exit 12 ;;
+                1) if [[ "$MX_ERR" == "NO RUN:"* ]]; then echo "$MX_ERR"; else echo "$MX_ERR" >&2; fi; exit 1 ;;
+                *) echo "$MX_ERR" >&2; exit 2 ;;
             esac
             out="$(perl "$mx" bind "$dir" "$1" "$2" "$brid/$bcid" 2>&1)"; rc=$?
             [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
             printf '%s\n' "$out"
-            echo "LOOKUP OK: $brid/$bcid confirmed in $owner"
+            echo "LOOKUP OK: $brid/$bcid confirmed in $MX_OWNER"
             exit 0 ;;
         absent)
             out="$(perl "$mx" absent "$dir" "$1" "$2" "$3" 2>&1)"; rc=$?
@@ -534,7 +557,34 @@ matrix)
                 exit 3
             fi
             [[ $rc -eq 0 ]] || { echo "REFUSED: ${out%% at *}" >&2; exit 1; }
-            printf '%s\n' "$out"
+            # The cells live outside the seal, so nothing else checks them: the gate resolves every bound reference
+            # the way bind does, and a cell that names no confirmed claim does not settle the grid
+            mx_bad=0; mx_bad_lines=""; mx_n=0
+            mx_rref=(); mx_rstate=(); mx_rreason=()
+            while IFS="$tab" read -r mx_obj mx_dim mx_ref; do
+                [[ -n "$mx_ref" ]] || continue
+                mx_state=""; mx_reason=""
+                for ((i = 0; i < mx_n; i++)); do
+                    if [[ "${mx_rref[$i]}" == "$mx_ref" ]]; then mx_state="${mx_rstate[$i]}"; mx_reason="${mx_rreason[$i]}"; break; fi
+                done
+                if [[ -z "$mx_state" ]]; then
+                    mx_resolve "$mx_ref"; mx_rc=$?
+                    if [[ $mx_rc -eq 12 ]]; then echo "$MX_ERR" >&2; exit 12; fi
+                    if [[ $mx_rc -eq 0 ]]; then mx_state=ok; else mx_state=bad; mx_reason="$MX_ERR"; fi
+                    mx_rref[$mx_n]="$mx_ref"; mx_rstate[$mx_n]="$mx_state"; mx_rreason[$mx_n]="$mx_reason"; mx_n=$((mx_n + 1))
+                fi
+                if [[ "$mx_state" == bad ]]; then
+                    mx_bad=$((mx_bad + 1))
+                    mx_bad_lines="${mx_bad_lines}    ${mx_obj}  ×  ${mx_dim}  —  ${mx_ref}  (${mx_reason})"$'\n'
+                fi
+            done < <(printf '%s\n' "$out" | awk -F'\t' '$1 == "ref" { print $2 "\t" $3 "\t" $4 }')
+            if [[ $mx_bad -gt 0 ]]; then
+                echo "MATRIX GATE: $mx_bad bound cell(s) point at no confirmed claim (object, dimension, reference, reason):"
+                printf '%s' "$mx_bad_lines"
+                say_next "bind a confirmed claim: bash $ctl_word matrix bind $dir_word '<object>' '<dim>' <run id>/<claim id> — or mark no document: bash $ctl_word matrix absent $dir_word '<object>' '<dim>' '<reason>'"
+                exit 3
+            fi
+            printf '%s\n' "$out" | awk -F'\t' '$1 != "ref"'
             exit 0 ;;
     esac
     die_usage ;;
