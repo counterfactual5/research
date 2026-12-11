@@ -199,5 +199,5 @@ HUMAN STOP: there is no research run in <目录>
 
 它由 `research_ctl.sh` 自己写（`init`、`export` / `export-refs`、`archive` 时更新），不是驱动者写的，也不在封条范围内。下游 skill 靠它找到产出这些证据的工具。路径是本 skill 的本地安装路径：skill 装到别的目录，路径就变了，下游别把它写死。
 
-下游规则：只有 `attested` 可当「已独立核验」；`single-dispatch` / `self` / `mixed` / `unattested` 只能当排序线索。`attested` 的含义是：该主张的票里至少有两个**不同**的 dispatch id。id 是驱动者写进 `RESEARCH_VOTER` 的，脚本查不了 d1 与 d2 背后是不是真的两个子代理——「两个人各自核对过」只有人能查，见 [audit-run.md](audit-run.md)。引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断（有任何 `unattested` 票则整轮为 `unattested`）。
+下游规则：只有 `attested` 可当「已独立核验」；`single-dispatch` / `self` / `mixed` / `unattested` 只能当排序线索。下游按 `attested` 判断即可，不要穷举匹配这几个标签——以后再加一个标签，穷举的消费者就会漏判。`attested` 的含义是：该主张的票里至少有两个**不同**的 dispatch id。id 是驱动者写进 `RESEARCH_VOTER` 的，脚本查不了 d1 与 d2 背后是不是真的两个子代理——「两个人各自核对过」只有人能查，见 [audit-run.md](audit-run.md)。引句核对 `unchecked` 的要在下游也标出。`status` 的 `independence` 行是整个运行的同一个判断（有任何 `unattested` 票则整轮为 `unattested`）。
 
