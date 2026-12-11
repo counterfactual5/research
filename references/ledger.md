@@ -109,7 +109,7 @@ bash <本目录>/scripts/research_ctl.sh source snapshot <目录> <来源编号>
 | 快照文件缺失或为空 / 来源不是 mcp | `REFUSED: the snapshot file … is missing or empty` / `REFUSED: only an mcp source takes a snapshot` | 1 | 换一个非空文件；只有 mcp 来源存快照 |
 | `clause` 的来源不是 `primary` | `REFUSED: a clause claim comes from a primary source only` | 1 | 用 `supporting`，或改成 `central` 让它被投票 |
 | `clause` 的引句没验成（`unchecked`） | `REFUSED: a clause claim needs its quote checked against the page` | 1 | 引页面原文，或用 `supporting` |
-| `clause` 主张不是引句的原文片段 | `REFUSED: a clause claim must be a verbatim part of its quote …` | 1 | 照抄引句里的一段原文，或标 `central`，让它被投票 |
+| `clause` 主张不是引句的原文片段 | `REFUSED: a clause claim must be a verbatim part of its quote …` | 1 | 照抄引句里的一段原文（标点可略，词要一样），或标 `central`，让它被投票 |
 | 本地来源的 `clause` 引句短于 40 个字符 | `REFUSED: a clause claim from a local source needs a quote of at least 40 characters` | 1 | 引整句（按字符计，中文一个字算一个），或标 `central` |
 | 引文不在来源页面上 | `REFUSED: the quote is not on the page of source sNN` | 1 | 重新抓页面，照原文引，不要转述 |
 | 引文只有省略号、没有文字可查 | `REFUSED: the quote has no text to check against the page …` | 1 | 引原文，别拿省略号当引文 |

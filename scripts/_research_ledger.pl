@@ -326,6 +326,14 @@ sub squash { # text -> the form two spellings of one sentence share: lower case,
     $t =~ s/[\s*`_#>|\\"']+//g;
     $t
 }
+sub squash_words { # text -> squash without its punctuation: the words alone. The comparison of a clause claim
+    # with its quote ignores punctuation: the words must be the source's own, but a driver who dropped a comma, added
+    # a full stop or typed a half-width colon has not paraphrased anything. The page check keeps its strict comparison
+    my $t = squash(shift);
+    $t =~ s/[.,;:!?()\[\]{}]//g; # the ASCII ones
+    $t =~ s/(?:\xEF\xBC\x8C|\xE3\x80\x82|\xE3\x80\x81|\xEF\xBC\x9B|\xEF\xBC\x9A|\xEF\xBC\x81|\xEF\xBC\x9F|\xEF\xBC\x88|\xEF\xBC\x89|\xE3\x80\x8A|\xE3\x80\x8B|\xE3\x80\x8C|\xE3\x80\x8D)//g; # and the CJK ones
+    $t
+}
 sub quote_segments { # a quote -> what must appear on the page: its parts between ellipses, squashed. Every part is
     # checked, the short ones included: a part that rides along unchecked is a part the report may quote and that
     # nobody ever verified against the page
@@ -451,10 +459,12 @@ if ($sub eq 'claim_add') { # dir source id claim quote importance -> the id
             . char_len($quote) . "): nobody votes on a clause, so its quote must stand on its own against a reading out of "
             . "context — quote the whole sentence, or mark the claim central so it gets voted\n"
             if $local && char_len($quote) < $LOCAL_CLAUSE_MIN_QUOTE;
-        my $sc = squash($claim);
+        # the words of the claim must be inside one of the quote's parts; punctuation is not compared, so a
+        # driver who dropped a comma or added a full stop has not paraphrased anything
+        my $sc = squash_words($claim);
         die "a clause claim must be a verbatim part of its quote (the quote is checked against the page): \"$claim\" is not in "
             . "\"$quote\" — quote the source's own words, or mark the claim central so it gets voted\n"
-            unless length($sc) && grep { index($_, $sc) >= 0 } @segs;
+            unless length($sc) && grep { index(squash_words($_), $sc) >= 0 } @segs;
     }
     my $id = sprintf 'c%02d', scalar(@$C) + 1;
     push @$C, [$id, $sid, $imp, $claim, $quote, $check, $sha];

@@ -88,6 +88,18 @@ expect_rc "a clause that is a verbatim part of its quote is taken" 0
 run bash "$(rlg_ctl)" status "$d"
 expect_eq "... and it is confirmed by its quote alone, without a vote" "$(printf '%s\n' "$OUT" | grep -c '^confirmed[[:blank:]]*1$')" "1"
 
+# ---- punctuation is not compared: a clause that differs from its quote only in a comma or a full stop still has the
+# source's own words, so it is not a paraphrase
+d="$(rlg_new)"; run bash "$(rlg_ctl)" init "$d" "the gates of a careless driver"
+s="$(rlg_src "$d" "https://gates.example.com/report")"
+run bash "$(rlg_ctl)" source fetch "$d" "$s" primary
+run bash "$(rlg_ctl)" claim add "$d" "$s" "Revenue grew 10% in 2024 according to the annual report filed with the regulator" "$rlg_quote" clause
+expect_rc "a clause that differs from its quote only in the full stop is taken: the words are the source's own" 0
+run bash "$(rlg_ctl)" claim add "$d" "$s" "保留期限为删除后十五天" "保留期限为删除后十五天，且不会因账号欠费而延长" clause
+expect_rc "the same in Chinese: a claim that differs only in the comma is taken" 0
+run bash "$(rlg_ctl)" status "$d"
+expect_eq "... and both are confirmed by their quote alone" "$(printf '%s\n' "$OUT" | grep -c '^confirmed[[:blank:]]*2$')" "1"
+
 # ---- every part of a quote is checked against the page, the short ones included: an unchecked part is a part the
 # report may quote and that nobody ever verified
 d="$(rlg_new)"; run bash "$(rlg_ctl)" init "$d" "the gates of a careless driver"
